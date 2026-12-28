@@ -1,5 +1,9 @@
 # ChatNest iOS
 
+时隔半年我又开始仿官端了，oai比a社的前端好做太多了，看哭了……喜欢的话点点star吧感恩……
+以下内容全是6.3 Astra写的。
+
+
 一个用 UIKit 和 SwiftUI 写的原生 iPhone 聊天界面实验。灵感来自 ChatGPT 的 iOS 交互。打开就能试用，无需账号、API Key 或后端。
 
 **iOS 17+** · **Swift** · **[MIT](LICENSE)** · [操作指南](Docs/Guide.md) · [免责声明与第三方声明](DISCLAIMER.md)
