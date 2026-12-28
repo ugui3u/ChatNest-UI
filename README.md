@@ -1,4 +1,4 @@
-# ChatNest iOS
+# ChatNest · iOS + Web
 
 时隔半年我又开始仿官端了，oai比a社的前端好做太多了，看哭了……喜欢的话点点star吧感恩……
 
@@ -6,7 +6,11 @@
 以下内容全是6.3 Astra写的我根本没看，如果有什么问题责任在codex我会找他的（
 
 
-一个用 UIKit 和 SwiftUI 写的原生 iPhone 聊天界面实验。灵感来自 ChatGPT 的 iOS 交互。打开就能试用，无需账号、API Key 或后端。
+ChatNest 是一个受 ChatGPT iOS 交互启发的聊天界面实验。两个版本都无需账号、API Key 或后端。
+
+**推荐原生版** · iPhone 用户可以按下方步骤运行 UIKit 和 SwiftUI 编写的 [iOS 版](#运行-ios-原生版)。
+
+**Android 用户**可以[直接打开网页版](https://ugui3u.github.io/ChatNest-iOS/)，无需安装 APK。其他手机和桌面浏览器也可以使用。[网页源码和运行说明](web/)
 
 **iOS 17+** · **Swift** · **[MIT](LICENSE)** · [操作指南](Docs/Guide.md) · [免责声明与第三方声明](DISCLAIMER.md)
 
@@ -20,7 +24,7 @@
   <img src="Docs/dark.jpg" width="30%" alt="深色模式下的工具卡片">
 </p>
 
-## 跑起来
+## 运行 iOS 原生版
 
 在 Mac 上安装完整版 Xcode 和一个 iOS 17 或更高版本的 iPhone 模拟器运行时。项目用 [XcodeGen](https://github.com/yonaskolb/XcodeGen) 生成工程。在仓库根目录运行以下命令。
 
@@ -83,7 +87,7 @@ python Tools/check.py
 python Tools/accept.py --device "iPhone 16 Pro" --no-compare
 ```
 
-提交问题时请附上复现步骤、设备型号、iOS 与 Xcode 版本。分享截图或日志前，请移除个人信息。请勿提交私人录屏、签名文件、凭据或构建产物。
+提交问题时请附上复现步骤和设备型号。原生版请注明 iOS 与 Xcode 版本，网页版请注明系统和浏览器版本。分享截图或日志前，请移除个人信息。请勿提交私人录屏、签名文件、凭据或构建产物。
 
 ## 许可与致谢
 
