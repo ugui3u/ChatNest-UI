@@ -1,6 +1,10 @@
 # ChatNest Web
 
-[ChatNest iOS](https://github.com/ugui3u/ChatNest-iOS) 的独立网页实现。聊天、引用、全屏搜索、Kernel、工具和偏好设置使用原生版的示例数据与图形。手机浏览器使用实际可视区域，宽屏显示 402 × 874 的预览，纵向空间不足时缩短。桌面预览的状态栏只作装饰。
+**推荐原生版** · iPhone 用户建议优先体验 [ChatNest iOS](https://github.com/ugui3u/ChatNest-iOS)。
+
+网页版主要为 Android 用户提供，也支持其他手机和桌面浏览器。[直接打开网页版](https://ugui3u.github.io/ChatNest-Web/)，无需安装 APK。
+
+ChatNest Web 沿用原生版的示例数据与图形，支持聊天、引用、全屏搜索、Kernel、工具和偏好设置。手机浏览器使用实际可视区域，宽屏显示 402 × 874 的预览，纵向空间不足时缩短。桌面预览的状态栏只作装饰。
 
 **独立非官方项目，与 OpenAI 无隶属或赞助关系。** 回复来自本地示例。模型切换和推理档位仅展示交互效果。没有登录、付费、语音通话、云端插件或在线推理服务。
 
