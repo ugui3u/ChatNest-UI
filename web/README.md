@@ -1,8 +1,8 @@
 # ChatNest Web
 
-**推荐原生版** · iPhone 用户建议优先体验 [ChatNest iOS](https://github.com/ugui3u/ChatNest-iOS)。
+**推荐原生版** · iPhone 用户建议优先体验 [ChatNest iOS](https://github.com/ugui3u/ChatNest-UI)。
 
-网页版主要为 Android 用户提供，也支持其他手机和桌面浏览器。[直接打开网页版](https://ugui3u.github.io/ChatNest-iOS/)，无需安装 APK。
+网页版主要为 Android 用户提供，也支持其他手机和桌面浏览器。[直接打开网页版](https://ugui3u.github.io/ChatNest-UI/)，无需安装 APK。
 
 ChatNest Web 沿用原生版的示例数据与图形，支持聊天、引用、全屏搜索、Kernel、工具和偏好设置。手机浏览器使用实际可视区域，宽屏显示 402 × 874 的预览，纵向空间不足时缩短。桌面预览的状态栏只作装饰。
 

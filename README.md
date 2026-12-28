@@ -1,4 +1,4 @@
-# ChatNest · iOS + Web
+# ChatNest UI
 
 时隔半年我又开始仿官端了，oai比a社的前端好做太多了，看哭了……喜欢的话点点star吧感恩……
 
@@ -10,7 +10,7 @@ ChatNest 是一个受 ChatGPT iOS 交互启发的聊天界面实验。两个版�
 
 **推荐原生版** · iPhone 用户可以按下方步骤运行 UIKit 和 SwiftUI 编写的 [iOS 版](#运行-ios-原生版)。
 
-**Android 用户**可以[直接打开网页版](https://ugui3u.github.io/ChatNest-iOS/)，无需安装 APK。其他手机和桌面浏览器也可以使用。[网页源码和运行说明](web/)
+**Android 用户**可以[直接打开网页版](https://ugui3u.github.io/ChatNest-UI/)，无需安装 APK。其他手机和桌面浏览器也可以使用。[网页源码和运行说明](web/)
 
 **iOS 17+** · **Swift** · **[MIT](LICENSE)** · [操作指南](Docs/Guide.md) · [免责声明与第三方声明](DISCLAIMER.md)
 
