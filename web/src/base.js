@@ -72,9 +72,11 @@ const art = [
   "cardFinance",
   "cardSites",
 ];
-// Local interface preference. Keep the order and swatches in sync with ChatAccent on iOS.
+// Keep the iOS palette for connected clients and the original Web blue for the demo.
 const chatAccents = [
-  {id:"blue", name:"蓝色", fill:"#2a7ffd", light:"#e7f1ff", dark:"#173b68", ink:"#fff"},
+  live
+    ? {id:"blue", name:"蓝色", fill:"#2a7ffd", light:"#e7f1ff", dark:"#173b68", ink:"#fff"}
+    : {id:"blue", name:"蓝色", fill:"var(--accent)", light:"#ecf7ff", dark:"#003956", ink:"#fff", bubbleInk:"var(--attachment-ink)"},
   {id:"cyan", name:"青色", fill:"#00a5fe", light:"#e3f5ff", dark:"#003956"},
   {id:"green", name:"绿色", fill:"#00b42d", light:"#e4f7e8", dark:"#103e26"},
   {id:"lime", name:"青柠绿", fill:"#b5d60a", light:"#f1f7d6", dark:"#364514"},
@@ -85,13 +87,14 @@ const chatAccents = [
   {id:"purple", name:"紫色", fill:"#a155fd", light:"#f2e9ff", dark:"#38215e", ink:"#fff"},
   {id:"black", name:"黑色", fill:"var(--ink)", light:"#f2f2f2", dark:"#414141"},
 ];
-const currentAccent = () => chatAccents.find(a => a.id === prefs.chatAccent) ?? chatAccents.at(-1);
+const defaultAccent = chatAccents.find(a => a.id === (live ? "black" : "blue"));
+const currentAccent = () => chatAccents.find(a => a.id === prefs.chatAccent) ?? defaultAccent;
 const defaults = {
   name: "Kernel",
   nickname: "莺",
   avatar: "🌙",
   theme: 0,
-  chatAccent: "black",
+  chatAccent: defaultAccent.id,
   modern: true,
   animate: true,
   order: cards,
@@ -116,7 +119,7 @@ function applyTheme() {
   const accent = currentAccent(), neutral = accent.id === "black";
   const style = document.documentElement.style;
   style.setProperty("--bubble", dark ? accent.dark : accent.light);
-  style.setProperty("--bubbleink", neutral ? (dark ? "#fff" : "#0d0d0d") : "var(--ink)");
+  style.setProperty("--bubbleink", neutral ? (dark ? "#fff" : "#0d0d0d") : accent.bubbleInk ?? "var(--ink)");
   style.setProperty("--send-fill", neutral ? (dark ? "#fff" : "#000") : accent.fill);
   style.setProperty("--create-fill", neutral ? (dark ? "#f2f2f2" : "#191919") : accent.fill);
   style.setProperty("--button-ink", neutral && !dark ? "#fff" : accent.ink ?? "#0d0d0d");

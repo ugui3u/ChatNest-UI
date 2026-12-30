@@ -10,7 +10,7 @@ dist = Path(__file__).resolve().parent / "dist"
 
 def exercise(engine, url, server=None):
     browser = engine.launch()
-    page = browser.new_page(viewport={"width": 402, "height": 874}, has_touch=True)
+    page = browser.new_page(viewport={"width": 402, "height": 874}, has_touch=True, color_scheme="light")
     page.set_default_timeout(5000)
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
@@ -46,6 +46,13 @@ def exercise(engine, url, server=None):
     page.mouse.move(370, 214, steps=5)
     page.mouse.up()
     page.wait_for_function("drawerProgress === 1")
+    create = page.locator("#drawer .create")
+    assert create.evaluate("el => getComputedStyle(el).backgroundColor") == "rgb(0, 159, 255)"
+    page.emulate_media(color_scheme="dark")
+    page.wait_for_function("document.documentElement.dataset.theme === 'dark'")
+    assert create.evaluate("el => getComputedStyle(el).backgroundColor") == "rgb(3, 156, 255)"
+    page.emulate_media(color_scheme="light")
+    page.wait_for_function("document.documentElement.dataset.theme === 'light'")
     assert page.locator("#drawer footer").bounding_box()["x"] == footer_x
     page.mouse.move(318, 332)
     page.mouse.down()
@@ -60,6 +67,7 @@ def exercise(engine, url, server=None):
     page.keyboard.press("Escape")
     page.wait_for_function("drawer.hidden")
     page.fill("#editor", "草稿")
+    assert page.locator("#submit").evaluate("el => getComputedStyle(el).backgroundColor") == "rgb(0, 159, 255)"
     act("dictate")
     assert not page.locator(".micBar").count()
     assert "云端听写" in page.locator("#toast").inner_text()
@@ -80,6 +88,9 @@ def exercise(engine, url, server=None):
     act("close")
     act("leaveSearch")
     button("引用示例").click()
+    assert page.locator(".promptLine .bubble").first.evaluate(
+        "el => [getComputedStyle(el).backgroundColor, getComputedStyle(el).color]"
+    ) == ["rgb(236, 247, 255)", "rgb(38, 91, 131)"]
     # One hour since the preceding answer, including the boundary second.
     page.evaluate("""() => {
       const now = Date.now();
@@ -138,10 +149,10 @@ def exercise(engine, url, server=None):
     act("tab", "tools")
     act("settings")
     act("page", "general")
-    assert "黑色" in page.locator('[data-act="accentMenu"]').inner_text()
+    assert "蓝色" in page.locator('[data-act="accentMenu"]').inner_text()
     act("accentMenu")
     assert page.locator(".accentList button").count() == 10
-    assert page.locator('.accentList [aria-checked="true"]').inner_text() == "黑色"
+    assert page.locator('.accentList [aria-checked="true"]').inner_text() == "蓝色"
     act("chatAccent", "purple")
     assert page.evaluate("JSON.parse(localStorage.getItem(storageKey)).chatAccent") == "purple"
     assert page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--send-fill').trim()") == "#a155fd"
@@ -160,6 +171,8 @@ def exercise(engine, url, server=None):
     act("savePage")
     page.fill("#catalog", "M42")
     assert page.locator(".noteRow").count() == 1
+    page.reload()
+    assert page.evaluate("currentAccent().id") == "black"
     assert not errors, errors
     browser.close()
     print(engine.name, "offline reload" if server else "standalone", "passed")

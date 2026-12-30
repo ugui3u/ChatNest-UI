@@ -1,6 +1,6 @@
 // Only cache this app's static files. No messages, attachments or searches.
 const prefix = "ChatNest-Web:" + self.registration.scope + ":";
-const version = prefix + "15";
+const version = prefix + "16";
 const files = [
   "./",
   "./index.html",
