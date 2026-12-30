@@ -47,6 +47,7 @@ struct HistoryPress: ButtonStyle {
 struct HistoryPreview: View {
     let item: ThreadRecord
     let available: CGSize
+    let accent: ChatAccent
 
     var body: some View {
         let width = max(240, available.width - 32)
@@ -102,9 +103,8 @@ struct HistoryPreview: View {
             Text(verbatim: String(text.suffix(280)))
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
-        .background(
-            Color(uiColor: Nest.pair(0xf1f1f1, 0x282828)), in: RoundedRectangle(cornerRadius: Nest.bubbleRadius)
-        )
+        .foregroundStyle(Color(uiColor: accent.bubbleInk))
+        .background(Color(uiColor: accent.bubble), in: RoundedRectangle(cornerRadius: Nest.bubbleRadius))
         .frame(maxWidth: width * 0.70, alignment: .trailing)
         .frame(maxWidth: .infinity, alignment: .trailing)
     }

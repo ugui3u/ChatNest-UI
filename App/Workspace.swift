@@ -10,12 +10,39 @@ enum NestTab: Int { case home, kernel, tools }
 
 @MainActor
 final class Workspace: ObservableObject {
-    @Published var tab = NestTab.home
+    @Published var tab = NestTab.home {
+        didSet { defaults?.set(tab.rawValue, forKey: "lastTab") }
+    }
+    @Published var general: GeneralOptions {
+        didSet {
+            if let data = try? JSONEncoder().encode(general) {
+                defaults?.set(data, forKey: "generalOptions")
+            }
+            if general.autocorrect != oldValue.autocorrect || general.predictions != oldValue.predictions
+                || general.haptics != oldValue.haptics {
+                updateInput?()
+            }
+        }
+    }
+    var updateInput: (() -> Void)?
+    var initialTab: NestTab {
+        switch general.start {
+        case .last: return NestTab(rawValue: defaults?.integer(forKey: "lastTab") ?? 0) ?? .home
+        case .kernel: return .kernel
+        case .chat, .codex: return .home
+        }
+    }
     @Published var order: [ToolCard] { didSet { defaults?.set(order.map(\.rawValue), forKey: "cardOrder") } }
     @Published var pinned: ToolCard? { didSet { defaults?.set(pinned?.rawValue, forKey: "pinnedCard"); refresh?() } }
     @Published var name: String { didSet { defaults?.set(name, forKey: "assistantName"); refresh?() } }
     @Published var modern: Bool { didSet { defaults?.set(modern, forKey: "modern"); refresh?() } }
     @Published var theme: Int { didSet { defaults?.set(theme, forKey: "theme"); refresh?() } }
+    @Published var chatAccent: ChatAccent {
+        didSet {
+            defaults?.set(chatAccent.id, forKey: "chatAccent")
+            refresh?()
+        }
+    }
     @Published var animated: Bool { didSet { defaults?.set(animated, forKey: "animate") } }
     @Published var draft = ""
     @Published var messages = Samples.kernel
@@ -26,17 +53,38 @@ final class Workspace: ObservableObject {
     @Published var projects: [String] = []
     @Published var insets = UIEdgeInsets.zero
     @Published var keyboardUp = false
-    let preferences: PreferenceStore
+    @Published var preferences: PreferenceStore
+    @Published var connection: HarnessConnection?
+    @Published var kernelState = ReplyState()
+    @Published var kernelError: String?
+    var activate: ((HarnessConnection?) -> Void)?
+    var kernelReply: (([Message]) -> ReplyStream)?
+    var kernelTask: Task<Void, Never>?
+    var canAttach: () -> Bool = { false }
+    var saveChat: (() -> Void)?
+    @Published var sessionURL: URL?
+    @Published var backupProblem: String?
+    @Published var folderBackupEnabled = false
+    var savedArchive: SessionArchive?
+    var backupFolder: ((URL?) throws -> Void)?
+    let backupQueue = DispatchQueue(label: "ChatNest.backups", qos: .utility)
+    var restoreBackup: ((Data) throws -> Int)?
+    var lastAddress: String { defaults?.string(forKey: "nest.host") ?? "http://127.0.0.1:8787" }
     var profile: (() -> Void)?
     var refresh: (() -> Void)?
     var drawer: (() -> Void)?
+    @Published var dictation: DictationSession?
+    var dictate: (() -> Void)?
     var settings: (() -> Void)?
     var choose: ((ToolCard) -> Void)?
     var notice: ((String) -> Void)?
-    private let defaults: UserDefaults?
+    let defaults: UserDefaults?
 
     init(defaults: UserDefaults? = .standard) {
         self.defaults = defaults
+        general = defaults?.data(forKey: "generalOptions").flatMap {
+            try? JSONDecoder().decode(GeneralOptions.self, from: $0)
+        } ?? GeneralOptions()
         preferences = PreferenceStore(defaults: defaults)
         let saved = defaults?.stringArray(forKey: "cardOrder")?.compactMap(ToolCard.init(rawValue:)) ?? []
         var seen = Set<ToolCard>()
@@ -46,6 +94,8 @@ final class Workspace: ObservableObject {
         modern = defaults?.object(forKey: "modern") as? Bool ?? true
         animated = defaults?.object(forKey: "animate") as? Bool ?? true
         theme = defaults?.integer(forKey: "theme") ?? 0
+        let savedAccent = defaults?.string(forKey: "chatAccent")
+        chatAccent = ChatAccent.choices.first { $0.id == savedAccent } ?? .black
     }
 
     var matches: [ToolCard] {
@@ -56,16 +106,24 @@ final class Workspace: ObservableObject {
     func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (!text.isEmpty || pending != nil), !thinking else { return }
-        let message = Message(.user, text)
+        if connection != nil && pending != nil &&
+            (pending?.payload == nil || !canAttach()) {
+            kernelError = "当前模型不支持该附件，请更换模型或移除附件。"
+            return
+        }
+        let file = connection == nil ? nil : pending?.payload
+        var message = Message(.user, text.isEmpty ? file?.prompt ?? "" : text)
+        message.attachment = file
         let attached = pending != nil
         sentAttachments[message.id] = pending
         pending = nil
         messages.append(message)
         draft = ""
         thinking = true
-        Task { [weak self] in
+        if connection != nil || text == SearchDemo.command { streamKernel(); return }
+        kernelTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(850))
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             let answer =
                 attached
                 ? "附件仅在本地预览，本次没有上传或分析内容。"
@@ -96,7 +154,17 @@ extension ChatController {
         extra.safeAreaRegions = []
         extra.view.isHidden = true
         extra.view.backgroundColor = Nest.canvas
+        composer.chatAccent = workspace.chatAccent
+        workspace.updateInput = { [weak self] in
+            guard let self else { return }
+            let options = self.workspace.general
+            self.composer.editor.autocorrectionType = options.autocorrect ? .default : .no
+            self.composer.editor.inlinePredictionType = options.predictions ? .default : .no
+            self.effort.haptics = options.haptics
+        }
+        workspace.updateInput?()
         view.bringSubviewToFront(tabs)
+        workspace.dictate = { [weak self] in self?.dictate() }
         workspace.drawer = { [weak self] in self?.left.sendActions(for: .touchUpInside) }
         workspace.profile = { [weak self] in
             guard let self else { return }
@@ -107,6 +175,12 @@ extension ChatController {
         workspace.notice = { [weak self] in self?.placeholder($0) }
         workspace.refresh = { [weak self] in
             guard let self else { return }
+            let accent = self.workspace.chatAccent
+            if self.composer.chatAccent != accent {
+                self.composer.chatAccent = accent
+                self.feed.rootView.accent = accent
+                self.history.update(self.store)
+            }
             if !self.testingLayout || self.workspace.theme != 0 {
                 self.view.window?.overrideUserInterfaceStyle =
                     UIUserInterfaceStyle(rawValue: self.workspace.theme) ?? .unspecified
@@ -120,7 +194,7 @@ extension ChatController {
         tabs.arrangedSubviews.forEach { $0.removeFromSuperview() }
         tabs.axis = .horizontal
         tabs.distribution = .fillEqually
-        let tab = workspace.tab
+        let tab = inProjectChat ? NestTab.tools : workspace.tab
         var items: [(UIImage, String, Int)] = [
             (tab == .home ? ChatIcon.home : ChatIcon.homeOutline, "首页", 0),
             (tab == .kernel ? ChatIcon.faceFilled : ChatIcon.face, workspace.name, 1),
@@ -146,6 +220,12 @@ extension ChatController {
             button.addAction(
                 UIAction { [weak self] _ in
                     guard let self else { return }
+                    if self.inProjectChat {
+                        guard !self.returningToProject else { return }
+                        self.view.endEditing(true)
+                        self.finishProjectChat()
+                        self.closeProjectHub()
+                    }
                     if let target = NestTab(rawValue: index) {
                         if target == .home && self.workspace.tab == .home {
                             self.store.newChat()
@@ -163,18 +243,21 @@ extension ChatController {
         view.setNeedsLayout()
     }
     func updateTabVisibility() {
-        let visible = workspace.modern && (workspace.tab == .home ? !composer.expanded : !workspace.keyboardUp)
+        // A quote or draft keeps the composer expanded after keyboard dismissal.
+        // The keyboard layout guide determines when the tab strip is covered.
+        let visible = workspace.modern && !workspace.keyboardUp
         tabs.alpha = visible ? 1 : 0
         tabs.isUserInteractionEnabled = visible
     }
 
     func showTab(_ target: NestTab) {
         guard target != workspace.tab else { return }
+        workspace.dictation?.cancel()
         view.endEditing(true)
         speech.stopSpeaking(at: .immediate)
         workspace.tab = target
         extra.view.isHidden = target == .home
-        for sub in [scroll, greeting.view, leftGlass, left, right, jump, composer, effort] {
+        for sub in [chatCanvas, scroll, greeting.view, leftGlass, left, right, projectButton, jump, composer, effort] {
             sub?.accessibilityElementsHidden = target != .home
         }
         if target == .home {
@@ -190,10 +273,182 @@ extension ChatController {
         screen.modalPresentationStyle = .pageSheet
         present(screen, animated: true)
     }
-    func openCard(_ card: ToolCard) {
-        if card == .customize || card == .plugins {
+    // Keep the hub alive while the chat is open. This preserves list scroll positions,
+    // the active project, the selected filter and the folder stack in the library.
+    private func showProjectList(_ visible: Bool) {
+        guard let host = projectHost else { return }
+        host.rootView.coveredByChat = !visible
+        host.safeAreaRegions = visible ? .all : .container
+        if visible {
+            view.bringSubviewToFront(host.view)
+        } else {
+            view.insertSubview(host.view, belowSubview: chatCanvas)
+        }
+        host.view.accessibilityElementsHidden = !visible
+        host.view.isUserInteractionEnabled = visible
+        for item in [chatCanvas, left, right] {
+            item.accessibilityElementsHidden = visible || workspace.tab != .home
+        }
+        tabs.accessibilityElementsHidden = visible
+        extra.view.accessibilityElementsHidden = visible
+    }
+
+    private func closeProjectHub() {
+        guard let host = projectHost else { return }
+        showProjectList(false)
+        host.willMove(toParent: nil)
+        host.view.removeFromSuperview()
+        host.removeFromParent()
+        projectHost = nil
+    }
+
+    private func setProjectSlide(_ distance: CGFloat) {
+        guard let host = projectHost else { return }
+        let width = max(1, view.bounds.width)
+        let x = min(width, max(0, distance))
+        chatCanvas.transform = CGAffineTransform(translationX: x, y: 0)
+        chatCanvas.layer.cornerRadius = min(60, x * 2)
+        host.view.transform = CGAffineTransform(translationX: (x - width) * 0.30, y: 0)
+        projectShade.alpha = 0.10 * (1 - x / width)
+        projectButton.alpha = max(0, min(1, 2 - x / 70))
+        right.alpha = min(1, (1 - x / width) * 2)
+    }
+
+    private func enterProjectChat(_ project: String, thread: UUID?, text: String, file: ChatAttachment?) {
+        guard let host = projectHost, !inProjectChat else { return }
+        view.endEditing(true)
+        showTab(.home)
+        chatReturn = chatPan.events.sink { [weak self] event in
+            guard let self, !self.returningToProject else { return }
+            switch event {
+            case .drag(let dx): self.setProjectSlide(dx)
+            case .cancel:
+                UIView.animate(withDuration: 0.22, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) {
+                    self.setProjectSlide(0)
+                }
+            case .finish: self.returnToProject()
+            }
+        }
+        // Measure the pan in stationary coordinates, even when it starts near the right edge.
+        view.addGestureRecognizer(chatPan.gesture)
+        chatCanvas.layer.cornerCurve = .continuous
+        chatCanvas.clipsToBounds = true
+        left.setImage(UIImage(resource: .sdkChevronLeft), for: .normal)
+        left.accessibilityIdentifier = "projectBack"
+        left.accessibilityLabel = "返回"
+        if let thread {
+            store.select(thread)
+        } else {
+            store.newChat(project: project)
+            if let file {
+                store.draft(text)
+                composer.reset(text)
+                composer.file = file
+            } else if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                store.send(text)
+            }
+        }
+        updateHeader()
+        rebuildTabs()
+        showProjectList(false)
+        projectShade.frame = view.bounds
+        projectShade.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        projectShade.backgroundColor = .black
+        projectShade.isUserInteractionEnabled = false
+        projectShade.alpha = 0
+        view.insertSubview(projectShade, belowSubview: chatCanvas)
+        view.layoutIfNeeded()
+        if !UIAccessibility.isReduceMotionEnabled {
+            chatCanvas.alpha = 0
+            UIView.animate(withDuration: 0.2) { self.chatCanvas.alpha = 1 }
+        }
+        if store.current.messages.isEmpty { composer.focus() }
+        host.rootView.updates.send()
+    }
+
+    func returnToProject() {
+        guard let host = projectHost, inProjectChat, !returningToProject else { return }
+        returningToProject = true
+        view.endEditing(true)
+        workspace.dictation?.cancel()
+        host.rootView.updates.send()
+        UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.25, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseOut]) {
+            self.setProjectSlide(self.view.bounds.width)
+        } completion: { [weak self] _ in
+            guard let self else { return }
+            self.showProjectList(true)
+            self.finishProjectChat()
+            self.showTab(host.rootView.origin)
+        }
+    }
+
+    private func finishProjectChat() {
+        view.removeGestureRecognizer(chatPan.gesture)
+        chatReturn = nil
+        returningToProject = false
+        chatCanvas.transform = .identity
+        chatCanvas.layer.cornerRadius = 0
+        chatCanvas.clipsToBounds = false
+        projectHost?.view.transform = .identity
+        projectShade.removeFromSuperview()
+        right.alpha = 1
+        projectButton.alpha = 1
+        left.setImage(ChatIcon.menu, for: .normal)
+        left.accessibilityIdentifier = "drawer"
+        left.accessibilityLabel = "历史会话"
+        updateHeader()
+        rebuildTabs()
+    }
+
+    func openCard(_ card: ToolCard, initialProject:String? = nil) {
+        let testingProjects = testingLayout && ["projects","projectUI"].contains(ProcessInfo.processInfo.environment["NEST_FIXTURE"] ?? "")
+        if (workspace.preferences.cloud != nil || testingProjects) && [.projects,.library,.images].contains(card) {
+            guard projectHost == nil else { return }
+            let hub = ProjectHub(origin: workspace.tab, accent: workspace.chatAccent, prefs: workspace.preferences, chats: store, open: {
+                [weak self] thread, project, text, file in
+                guard let self else { return }
+                if let project {
+                    self.enterProjectChat(project, thread: thread, text: text, file: file)
+                } else {
+                    self.closeProjectHub()
+                    self.showTab(.home)
+                    self.store.newChat()
+                    self.composer.file = file
+                    self.composer.focus()
+                }
+            }, initial: card, initialProject: initialProject, sessionFile: workspace.sessionURL, close: { [weak self] in
+                self?.closeProjectHub()
+            }, navigate: { [weak self] tab in
+                self?.closeProjectHub()
+                self?.showTab(tab)
+            })
+            view.endEditing(true)
+            let host = UIHostingController(rootView: hub)
+            projectHost = host
+            addChild(host)
+            host.view.backgroundColor = .clear
+            host.view.addGestureRecognizer(hub.pan.gesture)
+            host.view.frame = view.bounds
+            host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            view.addSubview(host.view)
+            host.didMove(toParent: self)
+            showProjectList(true)
+        } else if card == .customize || card == .plugins {
             let routing = SettingsFlow(model: workspace, root: card == .customize ? .customize : .plugins)
             present(UIHostingController(rootView: routing), animated: true)
+        } else if card == .images {
+            let preview = UIAlertController(title: "图像", message: "在新聊天中预览生成动效和图片加载界面。仅在本机演示，不会请求生图。", preferredStyle: .alert)
+            preview.addAction(UIAlertAction(title: "取消", style: .cancel))
+            let start = UIAlertAction(title: "预览动效", style: .default) { [weak self] _ in
+                guard let self, !self.store.active else { return }
+                self.showTab(.home)
+                self.store.newChat()
+                self.store.send(ImageDemo.prompt, imageDemo: true)
+            }
+            start.isEnabled = !store.active
+            preview.addAction(start)
+            present(preview, animated: true)
         } else {
             present(UIHostingController(rootView: ToolDetail(model: workspace, card: card)), animated: true)
         }

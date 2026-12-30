@@ -1,4 +1,9 @@
 "use strict";
+function modelTitle(id) {
+  if (id === "gpt-5.6-sol") return "5.6 Sol";
+  if (id === "gpt-6.3-astra") return "6.3 Astra";
+  return id;
+}
 const textReply = examples.reply;
 const longReply = Array.from(
   { length: 6 },
@@ -27,8 +32,7 @@ let current = thread(),
         t.rows = [message(true, "第一次看星星，该做哪些准备？"), message(false, textReply)];
         t.pinned = true;
         t.summary = "一起认识星座，根据天气和地点，安排适合周末的观星计划。";
-      } else if (i === 1)
-        t.rows = [message(true, "能给我一份完整的观测记录吗？"), message(false, longReply)];
+      } else if (i === 1) t.rows = [message(true, "能给我一份完整的观测记录吗？"), message(false, longReply)];
       else if (i === 2)
         t.rows = [
           message(true, "今晚从哪里开始？"),
@@ -50,13 +54,23 @@ const kernel = thread(
 );
 const levels = ["即时", "标准", "高", "更高", "深度", "最高"];
 let level = 2,
-  model = "6.3 Astra",
+  model = live ? "连接模型" : "6.3 Astra",
   tab = "home",
+  projectRoute = null,
   expanded = false,
   follow = true,
   job = null;
 const activeChat = () => (tab === "kernel" ? kernel : current);
 function inline(text) {
+  return text.split(/(\(\[[^\]\n]+\]\(https?:\/\/[^\s]+?\)\))/g).map((part,i) => {
+    if (i % 2) {
+      const site = webSite(part.slice(part.lastIndexOf("](") + 2,-2));
+      if (site) return siteLink(site,"cite");
+    }
+    return inlineEmphasis(part);
+  }).join("");
+}
+function inlineEmphasis(text) {
   return esc(text).replace(/`([^`]+)`|\*\*(.+?)\*\*|\*([^*]+)\*/g, (_, code, bold, em) =>
     code ? "<code>" + code + "</code>" : bold ? "<strong>" + bold + "</strong>" : "<em>" + em + "</em>",
   );
@@ -104,9 +118,11 @@ function plain(src) {
     .trim();
 }
 function excerpt(str) {
-  return `<span class="excerpt">${icon("Quote", 16)}<span>${esc(str)}</span></span>`;
+  return `<span class="excerpt">${icon("Quote", 16)} “${esc(str)}”</span> `;
 }
 function reactions(m, i) {
+  if (i < current.branch?.count) return '<div class="reactions">' +
+    btn("copy","复制","Copy","",i,18) + btn("replyMenu","更多操作","DotsHorizontal","",i,18) + "</div>";
   return `<div class="reactions">${btn("copy", "复制", "Copy", "", i, 18)}${btn("feedback", "反馈", m.rating || "Thumbs", "", i, 18)}${btn("speak", "朗读", "Read", "", i, 20)}${btn("share", "分享", "SendOut", "", i, 20)}${btn("replyMenu", "更多操作", "DotsHorizontal", "", i, 18)}</div>`;
 }
 function attached(a) {
@@ -114,30 +130,71 @@ function attached(a) {
     ? `<img class="photo" alt="照片预览" src="${a.photo}">`
     : `<span class="file">${icon("FileDocument")}${esc(a.name)}</span>`;
 }
-function renderMessage(m, i, k = false) {
-  const body =
-    (m.attachment ? attached(m.attachment) : "") + (m.quote ? excerpt(m.quote) : "") + esc(m.text);
-  if (m.user || k)
-    return `<div class="line ${m.user ? "user" : "friend"}"><div class="bubble" ${k ? 'data-hold="copy" data-arg="' + i + '"' : ""}>${body}</div></div>`;
-  return `<article class="answer">${m.fragment ?? markdown(m.text)}${m.writing ? "" : reactions(m, i)}</article>`;
+function messageTime(sentAt) {
+  if (!Number.isFinite(sentAt)) return "";
+  const d = new Date(sentAt);
+  if (Number.isNaN(d.getTime())) return "";
+  const day = d.toDateString() === new Date().toDateString() ? "今天" : (d.getMonth()+1)+"月"+d.getDate()+"日";
+  return day + " " + d.toTimeString().slice(0, 5);
+}
+function renderMessage(m, i, k = false, previous) {
+  const file = m.attachment ? attached(m.attachment) : "";
+  const body = (m.quote ? excerpt(m.quote) : "") + esc(m.text);
+  const trace = m.activity ? searchPanelHTML(m.activity, i, m.folds) : "";
+  if (k && !m.user && (trace || m.writing))
+    return '<div>' + trace + '<div class="line friend"><div class="bubble prose">' + markdown(m.text) + '</div></div></div>';
+  if (k)
+    return `<div class="line ${m.user ? "user" : "friend"}"><div class="bubble" data-hold="copy" data-arg="${i}">${file}${body}</div></div>`;
+  if (m.user) {
+    const gap = Number.isFinite(previous?.sentAt) && m.sentAt - previous.sentAt >= 3600000;
+    const stamp = gap ? messageTime(m.sentAt) : "";
+    const divider = stamp ? `<time class="timeDivider">${stamp}</time>` : "";
+    return `<div class="line user promptLine">${divider}${file}<div class="bubble" tabindex="0" aria-haspopup="menu" data-hold="promptMenu" data-arg="${i}">${body}</div></div>`;
+  }
+  return `<article class="answer">${trace}${m.activity?.imagePreview ? imageSkeleton : generatedCard(m.attachment?.photo)}${m.fragment ?? markdown(m.text)}${m.writing ? "" : reactions(m, i)}</article>`;
+}
+function branchMarker(c, i) {
+  if (i + 1 !== c.branch?.count) return "";
+  const parent = threads.find(t => t.backupId === c.branch.parent);
+  return '<div class="branchMarker">分支自 ' + (parent ? btn("branchSource",parent.title) : esc(c.branch.title)) + '</div>';
+}
+function forkChat(end) {
+  const source = current;
+  const t = thread("分支 · " + source.title, structuredClone(source.rows.slice(0, end)));
+  t.projectKey = source.projectKey;
+  t.branch = {parent: source.backupId ??= crypto.randomUUID(), title: source.title, count: end};
+  threads.unshift(t);
+  chooseThread(t);
+  persistChats();
 }
 function drawMessages() {
   if (!job) messages.style.minHeight = "";
   const c = activeChat(),
     k = c === kernel;
-  welcome.hidden = !!c.rows.length || k || tab === "tools";
+  welcome.hidden = !!projectRoute || !!c.rows.length || k || tab === "tools";
+  if (!welcome.hidden) greet();
   messages.innerHTML =
     c.rows
       .map(
         (m, i) =>
-          renderMessage(m, i, k) +
+          renderMessage(m, i, k, c.rows[i - 1]) + branchMarker(c, i) +
           (k && m.user && i === c.rows.findLastIndex((x) => x.user)
             ? '<small class="read">已读</small>'
             : ""),
       )
       .join("") +
-    (c.waiting ? '<div class="thinking">正在思考</div>' : "") +
-    (c.failed ? btn("retry", "暂时无法回复，点按重试", "", "blue retry") : "");
+    (c.waiting && c.activity ? searchPanelHTML(c.activity, -1, c.folds) : c.waiting ? `<div class="thinking">${esc(c.progress || "正在思考")}</div>` : "") +
+    (c.waiting && (c.activity?.imagePreview || c.activity?.generatingImage) ? dotPreview : "") +
+    (c.failed
+      ? btn("retry", c.failure ? c.failure + " 点按重试" : "暂时无法回复，点按重试", "", "blue retry")
+      : "");
+  const field = $(".imageField",messages);
+  if (field) animateImageField(field, c.activity?.imagePreview);
+}
+function greet() {
+  const hour = new Date().getHours();
+  const period = hour < 5 ? "晚上好" : hour < 12 ? "早上好" : hour < 18 ? "下午好" : "晚上好";
+  $("strong", welcome).textContent = period + (prefs.nickname ? "，" + prefs.nickname : "") + " ✌️";
 }
 function header() {
   const k = tab === "kernel",
@@ -146,15 +203,23 @@ function header() {
     ? round("settings", "设置", "SettingsCog")
     : k
       ? round("placeholder", "通话", "Phone")
-      : `<div class="headRight glass">${btn("placeholder", "语音", "Voice", "", "", 18)}${current.rows.length ? btn("threadActions", "聊天选项", "DotsHorizontal", "", current.id, 27) : expanded ? btn("placeholder", "临时聊天", "PrivacyIntern") : ""}</div>`;
+      : `<div class="headRight glass">${btn("placeholder", "语音", "Voice", "", "", 18)}${current.rows.length ? btn("threadActions", "聊天选项", "DotsHorizontal", "", current.id, 27) : expanded && !projectRoute ? btn("placeholder", "临时聊天", "PrivacyIntern") : ""}</div>`;
+  if (projectRoute) {
+    const project = spaceInfo(projectRoute.id);
+    $("#top").innerHTML = round("returnProject", "返回", "ChevronLeft") +
+      '<button class="spaceHead" data-act="returnProject">' + spaceSymbol(project,18) + esc(project.name) + '</button>' + right;
+    return;
+  }
   $("#top").innerHTML =
     round("drawer", "历史会话", "SidebarMenuMobile", 28) +
     (k
       ? `<button class="profile" data-act="profile">${kernelAvatar()}<b class="glass">${esc(prefs.name)}</b></button>`
-      : "") +
+      : !tools && current.projectKey && selectedModel()?.cloudPreferences ?
+        btn("openSpace",spaceInfo(current.projectKey).name,"","glass spaceHead",current.projectKey) : "") +
     right;
 }
 function drawTabs() {
+  const selected = projectRoute ? "tools" : tab;
   const options = [
     ["home", "首页", "Home", "Start"],
     ["kernel", prefs.name, "Cloud", "CloudOn"],
@@ -166,27 +231,32 @@ function drawTabs() {
       btn(
         "tab",
         label,
-        tab === name ? on : i,
-        tab === name ? "chosen" : "",
+        selected === name ? on : i,
+        selected === name ? "chosen" : "",
         name,
-        name === "home" && tab !== name ? 28 : 24,
+        name === "home" && selected !== name ? 28 : 24,
       ),
     )
     .join("");
-  tabs.hidden = !prefs.modern || expanded;
+  updateTabVisibility();
 }
-function showTab(next = "home") {
+function updateTabVisibility() {
+  const covered = tab === "home" ? app.classList.contains("keyboard") : expanded;
+  tabs.hidden = !prefs.modern || covered;
+}
+function showTab(next = "home", keepReply = false) {
+  cancelMic?.();
   if (next === "pin") return openTool(prefs.pinned);
   hideOverlay();
-  drawer.hidden = true;
+  hideDrawer();
   searchPanel.hidden = true;
   pages.hidden = true;
   stack = [];
-  if (job && next === "home" && tab === "home") {
-    drawer.hidden = true;
+  if (job && next === "home" && tab === "home" && !projectRoute && keepReply !== true) {
     return;
   }
-  if (tab === "home" && job) stopReply();
+  projectRoute = null;
+  if (keepReply !== true && (liveJob || (tab === "home" && job))) stopReply();
   tab = next;
   expanded = false;
   follow = true;
@@ -212,7 +282,7 @@ function showTab(next = "home") {
 function layout() {
   const top = composer.offsetTop;
   stage.style.setProperty("--dock", stage.offsetHeight - top + "px");
-  welcome.style.top = top * (expanded ? 0.6 : 0.48) + "px";
+  welcome.style.top = (app.classList.contains("keyboard") ? (top + $("#top").offsetHeight - 46) / 2 : stage.clientHeight / 2) + "px";
   if (tab !== "tools") checkJump();
 }
 function checkJump() {
@@ -225,14 +295,16 @@ function toEnd(smooth = true) {
   feed.scrollTo({ top: feed.scrollHeight, behavior: smooth && !reduced.matches ? "smooth" : "instant" });
 }
 function drawComposer() {
+  cancelMic?.();
   if (tab === "tools") return toolComposer();
   const c = activeChat(),
     k = c === kernel;
   composer.className = "glass";
   composer.innerHTML = `<button class="circle glass" aria-label="回到底部" id="jump" data-act="bottom" hidden>${icon("ArrowDown")}</button>
  <div class="context" hidden></div>
+ <button class="inlineQuote" hidden data-act="removeQuote" aria-label="移除引用"></button>
  <textarea id="editor" rows="1" autocomplete="off" aria-label="消息" placeholder="${k ? "给 " + esc(prefs.name) + " 发消息" : "有问题，随便问"}"></textarea>
- <div class="bar">${btn("attach", "附件", "PlusLg")}<button class="choose" data-act="effort">${icon("Bolt", 15)} ${esc(model)} <span>${levels[level]}</span></button><span class="spacer"></span>${btn("placeholder", "麦克风", "Mic")}<button id="submit"></button></div>`;
+ <div class="bar">${btn("attach", "附件", "PlusLg")}<button class="choose" data-act="effort">${icon("Bolt", 15)} ${esc(modelTitle(model))} <span>${live && !selectedModel()?.adjustable ? "自动" : levels[level]}</span></button><span class="spacer"></span>${btn("dictate", "麦克风", "Mic")}<button id="submit"></button></div>`;
   const field = $("#editor");
   field.value = c.draft;
   field.onfocus = () => {
@@ -249,6 +321,12 @@ function drawComposer() {
     syncComposer();
   };
   field.onkeydown = (e) => {
+    if (cancelMic) return;
+    if (e.key === "Backspace" && !e.isComposing && c.quote && !field.selectionEnd) {
+      e.preventDefault();
+      actions.removeQuote();
+      return;
+    }
     if (e.key === "Enter" && !e.isComposing && !e.shiftKey && !matchMedia("(pointer:coarse)").matches) {
       e.preventDefault();
       send();
@@ -261,23 +339,29 @@ function syncComposer() {
   if (!field) return;
   const c = activeChat(),
     k = c === kernel,
-    hasText = !!(c.draft.trim() || c.pending);
+    hasText = !!(c.draft.trim() || c.pending || c.quote);
   if (field.value !== c.draft) field.value = c.draft;
-  const busy = k ? c.waiting : !!job;
+  const busy = liveJob ? true : k ? c.waiting : !!job;
   const submit = $("#submit"),
     ctx = $(".context", composer);
-  ctx.hidden = !c.quote && !c.pending;
-  ctx.innerHTML = ctx.hidden
-    ? ""
-    : (c.pending ? attached(c.pending) : excerpt(c.quote)) +
-      btn("removeQuote", "移除", "XCrossed", "", "", 17);
+  ctx.hidden = !c.pending;
+  ctx.innerHTML = !c.pending ? "" : attached(c.pending) + btn("removeFile", "移除附件", "XCrossed", "", "", 17);
+  if (c.quote) expanded = true;
   stage.classList.toggle("expanded", expanded);
+  const preview = $(".inlineQuote", composer);
+  preview.hidden = !c.quote;
+  preview.innerHTML = c.quote ? excerpt(c.quote) : "";
+  preview.title = c.quote;
+  field.style.textIndent = c.quote ? (preview.offsetWidth + 5) + "px" : "";
+  preview.style.top = field.offsetTop + "px";
+  field.onscroll = () => { preview.style.visibility = field.scrollTop > 12 ? "hidden" : ""; };
   composer.classList.toggle("hasSend", busy || hasText);
   composer.classList.toggle("waiting", !!busy);
-  field.placeholder = busy ? "跟进" : k ? "给 " + prefs.name + " 发消息" : "有问题，随便问";
+  field.placeholder = c.quote ? "" : busy ? (c.waiting ? "跟进" : "发送消息") : k ? "给 " + prefs.name + " 发消息" : c.rows.length ? "发送消息" : "有问题，随便问";
+  if (busy && (c.activity?.generatingImage || c.activity?.imagePreview || c.rows.at(-1)?.activity?.imagePreview)) field.placeholder = "";
   submit.hidden = !busy && !hasText;
   submit.dataset.act = busy ? "stop" : "send";
-  submit.disabled = !!(k && busy);
+  submit.disabled = !!(!live && !liveJob && k && busy);
   submit.setAttribute("aria-label", busy ? "停止生成" : "发送");
   submit.innerHTML = icon(busy ? "StopSm" : "ArrowUp", busy ? 19 : 24);
   resizeInput(field);
@@ -295,7 +379,7 @@ function resizeInput(field) {
 function setCompact() {
   if (!expanded || tab === "tools") return;
   $("#editor")?.blur();
-  expanded = false;
+  expanded = tab === "home" && !!(activeChat().draft || activeChat().quote);
   drawTabs();
   header();
   syncComposer();
@@ -311,13 +395,20 @@ function newThread() {
   threads.unshift(t);
   chooseThread(t);
 }
-function send() {
-  const c = activeChat(),
-    text = c.draft.trim();
-  if ((!text && !c.pending) || (c === current && job) || c.waiting) return;
+function send(previewImage = false) {
+  const c = activeChat(), text = c.draft.trim() ||
+    (live && c.pending ? (c.pending.photo ? "请看看这张图片。" : "请阅读这份文件。") : "");
+  if ((!text && !c.pending && !c.quote) || (c === current && job) || c.waiting) return;
+  if (live && job) return;
+  if (live && c.pending && !selectedModel()?.attachments) return toast("此模型不支持附件");
   if (c === kernel) return sendKernel(text);
-  if (!c.rows.length) c.title = [...text].slice(0, 22).join("");
-  c.rows.push(message(true, text, c.quote));
+  const imageDemo = previewImage === true || text === imageCommand;
+  if (!c.rows.length) {
+    c.title = [...(text || c.quote)].slice(0, 22).join("");
+    if (live && selectedModel()?.autoTitle && text !== "/search-demo" && !imageDemo) c.pendingTitle = model;
+  }
+  c.rows.push({ ...message(true, text, c.quote), attachment: c.pending, sentAt: Date.now(), imageDemo: imageDemo || undefined });
+  c.pending = null;
   c.quote = c.draft = "";
   c.archived = false;
   c.updated = new Date();
@@ -325,6 +416,7 @@ function send() {
   generate();
 }
 function stopReply() {
+  if (liveJob) return cancelLive();
   if (!job) return;
   job = null;
   current.waiting = false;
@@ -377,7 +469,8 @@ function revealPlan(el) {
   }
   return plan;
 }
-async function generate() {
+async function generate(searchOnce = false) {
+  if (live || current.rows.at(-1).text === "/search-demo" || current.rows.at(-1).imageDemo) return streamChat(current, searchOnce);
   const c = current,
     key = (job = {}),
     input = c.rows.at(-1).text;
@@ -417,6 +510,8 @@ async function generate() {
   }
   const template = input === "/long" ? longReply : textReply;
   const m = message(false, "");
+  m.modelID = model;
+  m.sentAt = Date.now();
   m.writing = true;
 
   c.rows.push(m);
@@ -452,6 +547,13 @@ async function generate() {
   if (follow) toEnd(false);
 }
 function effortPanel() {
+  if (live && !models.length) return openPage("connection");
+  if (live && !selectedModel().adjustable) {
+    return placeMenu(
+      models.map((m) => [modelTitle(m.id), m.id === model ? "Check" : "", "selectModel", m.id]),
+      $(".choose"),
+    );
+  }
   const bar = () => {
     const s = $("#range");
     $("#level").textContent = levels[level];
@@ -460,7 +562,7 @@ function effortPanel() {
     $(".choose span").textContent = levels[level];
   };
   pop(
-    `<section class="effort"><div>${btn("fast", "快速", "Bolt", "blue")}<button data-act="models"><b id="level"></b><span>${esc(model)} ${icon("ChevronRight", 15)}</span></button>${btn("reset", "恢复默认", "ArrowRotateCw")}</div><label class="glass"><input id="range" type="range" min="0" max="5" aria-label="推理档位"></label></section>`,
+    `<section class="effort"><div>${btn("fast", "快速", "Bolt", "blue")}<button data-act="models"><b id="level"></b><span>${esc(modelTitle(model))} ${icon("ChevronRight", 15)}</span></button>${btn("reset", "恢复默认", "ArrowRotateCw")}</div><label class="glass"><input id="range" type="range" min="0" max="5" aria-label="推理档位"></label></section>`,
     "effortBack",
   );
   $("#range").oninput = (e) => {
@@ -470,20 +572,31 @@ function effortPanel() {
   bar();
 }
 Object.assign(actions, {
-  tab: showTab,
-  example() {
-    current.draft = "今晚能看到哪些星星？";
-    send();
-  },
+  tab: (name) => showTab(name),
+  dictate: startDictation,
   send,
   stop: stopReply,
   bottom: () => toEnd(),
   new: newThread,
-  retry() {
+  branch(i) {
+    hideOverlay();
+    if (!job && current.rows[i]?.user === false) forkChat(+i + 1);
+  },
+  branchSource() {
+    const source = threads.find(t => t.backupId === current.branch?.parent);
+    if (!job && source) chooseThread(source);
+  },
+  searchAgain(i) { actions.retry(i, null, true); },
+  retry(i, _, searchOnce = false) {
     hideOverlay();
     if (job) return;
-    if (!current.rows.at(-1)?.user) current.rows.pop();
-    if (current.rows.length) generate();
+    const c = activeChat();
+    const end = i !== "" && i != null ? +i : c.rows.length - (c.rows.at(-1)?.user ? 0 : 1);
+    if (!c.rows[end - 1]?.user || c.rows[end]?.user) return;
+    if (end + 1 < c.rows.length || end < c.branch?.count) forkChat(end);
+    else if (end < c.rows.length) c.rows.pop();
+    if (c === kernel) return streamChat(c);
+    return generate(searchOnce);
   },
   copyCode: (_, b) => copyText($("code", b.closest("pre")).textContent),
   copy: (i) => copyText(activeChat().rows[i].text),
@@ -512,28 +625,113 @@ Object.assign(actions, {
       '[data-act="feedback"]',
     ).innerHTML = icon(m.rating, 18);
   },
+  promptMenu(i, b) {
+    if (!messages.contains(b) || !current.rows[i]?.user) return;
+    const row = current.rows[i];
+    const rect = b.getBoundingClientRect();
+    const options = menu([
+      ["复制", "Copy", "promptCopy", i],
+      ["选择文本", "SelectText", "promptSelect", i],
+      ["分享提示", "Share", "promptShare", i],
+    ], messageTime(row.sentAt));
+    const observer = new ResizeObserver(position);
+    pop(options, "promptOverlay", () => {
+      observer.disconnect();
+      b.style.visibility = "";
+      if (b.isConnected) b.focus({preventScroll:true});
+    });
+    const panel = overlay.firstElementChild;
+    panel.setAttribute("role", "menu");
+    all("button", panel).forEach(button => button.setAttribute("role", "menuitem"));
+    const preview = b.cloneNode(true);
+    preview.removeAttribute("data-hold");
+    preview.removeAttribute("tabindex");
+    preview.removeAttribute("aria-haspopup");
+    preview.setAttribute("aria-hidden", "true");
+    overlay.append(preview);
+    b.style.visibility = "hidden";
+    function position() {
+      const bounds = overlay.getBoundingClientRect(), style = getComputedStyle(overlay);
+      const min = parseFloat(style.paddingTop), max = bounds.height - parseFloat(style.paddingBottom);
+      const space = panel.offsetHeight + 16;
+      preview.style.width = Math.min(rect.width * 1.12, bounds.width - 32) + "px";
+      preview.style.maxHeight = Math.max(0, max - min - space) + "px";
+      const h = preview.offsetHeight;
+      const y = rect.top - bounds.top + (rect.height - h) / 2;
+      const above = y - min > max - y - h;
+      const top = Math.max(min + (above ? space : 0), Math.min(y, max - h - (above ? 0 : space)));
+      preview.style.top = top + "px";
+      panel.style.top = (above ? top - space : top + h + 16) + "px";
+      panel.style.transformOrigin = above ? "bottom right" : "top right";
+    }
+    position();
+    observer.observe(overlay);
+    $("button", panel).focus({preventScroll:true});
+  },
+  promptCopy(i) {
+    hideOverlay();
+    const row = current.rows[i];
+    copyText(row.text || row.quote);
+  },
+  promptShare(i) {
+    hideOverlay();
+    const row = current.rows[i];
+    share(row.text || row.quote);
+  },
+  promptSelect(i) {
+    const row = current.rows[i];
+    pop(`<section class="promptSelection" role="dialog" aria-label="选择文本">
+      <header>${btn("close","取消")}<strong>选择文本</strong>${btn("copySelection","复制")}</header>
+      <div class="scroll" tabindex="0">${esc(row.text || row.quote)}</div></section>`, "dim");
+    const copy = $('[data-act="copySelection"]', overlay);
+    copy.onmousedown = e => e.preventDefault();
+    copy.ontouchstart = e => { e.preventDefault(); actions.copySelection(); };
+    $(".promptSelection .scroll").focus({preventScroll:true});
+  },
+  copySelection() {
+    const body = $(".promptSelection .scroll");
+    const selection = getSelection();
+    const text = body.contains(selection?.anchorNode) ? selection.toString() : "";
+    hideOverlay();
+    copyText(text || body.textContent);
+  },
   replyMenu(i, b) {
-    const items = [
-      ["引用", "Quote", "quote", i],
-      ["复制", "Copy", "copyReply", i],
-    ];
-    if (+i === current.rows.length - 1) items.push(["重新生成", "ArrowRotateCw", "retry"]);
-    placeMenu(items, b);
+    const m = current.rows[i];
+    const stamp = messageTime(m.sentAt);
+    const options = '<div class="menu glass replyOptions">' +
+      (stamp ? "<small>"+esc(stamp)+"</small>" : "") +
+      btn("branch","在新聊天中创建分支对话","Branch","label",i,21) + "<hr>" +
+      (m.modelID ? "<small>已使用 "+esc(modelTitle(m.modelID))+"</small>" : "") +
+      btn("retry","重试","ArrowRotateCw","label",i,21) +
+      btn("searchAgain","搜索网页","Globe","label",i,21) + "</div>";
+    const rect = b.getBoundingClientRect(), bounds = app.getBoundingClientRect();
+    pop(options, "floating");
+    const panel = overlay.firstElementChild;
+    const top = parseFloat(getComputedStyle(overlay).paddingTop);
+    const y = rect.top - bounds.top + rect.height / 2;
+    const h = panel.offsetHeight;
+    panel.style.left = Math.max(12, Math.min(bounds.width - panel.offsetWidth - 18, rect.left - bounds.left)) + "px";
+    panel.style.top = Math.max(top, Math.min(bounds.height - h - 16,
+      y >= top + h - 16 ? y - h + 16 : y - 16)) + "px";
   },
-  copyReply(i) {
-    hideOverlay();
-    actions.copy(i);
+  quote(_, b) {
+    const snippet = b.dataset.snippet;
+    if (!snippet) return;
+    window.getSelection()?.removeAllRanges();
+    current.quote = live ? snippet.slice(0, 16000).replace(/[\uD800-\uDBFF]$/, "") : snippet;
+    messages.style.minHeight = "";
+    follow = true;
+    syncComposer();
+    $("#editor").focus();
+    requestAnimationFrame(() => { if (follow) toEnd(false); });
   },
-  quote(i) {
-    hideOverlay();
-    current.quote = plain(current.rows[i].text);
+  removeFile() {
+    activeChat().pending = null;
     syncComposer();
     $("#editor").focus();
   },
   removeQuote() {
-    const c = activeChat();
-    c.quote = "";
-    c.pending = null;
+    activeChat().quote = "";
     syncComposer();
     $("#editor").focus();
   },
@@ -548,8 +746,8 @@ Object.assign(actions, {
   },
   models(_, b) {
     placeMenu(
-      ["6.3 Astra", "GPT-5.5", "GPT-5.4 mini"].map((n) => [
-        n,
+      (live ? models.map((m) => m.id) : ["6.3 Astra", "GPT-5.5", "GPT-5.4 mini"]).map((n) => [
+        modelTitle(n),
         n === model ? "Check" : "",
         "selectModel",
         n,
@@ -559,9 +757,27 @@ Object.assign(actions, {
   },
   selectModel(n) {
     model = n;
+    if (live) {
+      prefs.model = n;
+      save();
+    }
     hideOverlay();
-    $(".choose").innerHTML = icon("Bolt", 15) + " " + esc(n) + " <span>" + levels[level] + "</span>";
+    $(".choose").innerHTML =
+      icon("Bolt", 15) +
+      " " +
+      esc(modelTitle(n)) +
+      " <span>" +
+      (live && !selectedModel().adjustable ? "自动" : levels[level]) +
+      "</span>";
+    if (live && !selectedModel().adjustable) return;
     effortPanel();
+  },
+  prepareImagePrompt() {
+    hideOverlay();
+    if (!/^\/(画图|生图|image)(\s|[：:]|$)/i.test(current.draft)) current.draft = "/画图 " + current.draft;
+    expanded = true;
+    syncComposer();
+    $("#editor").focus();
   },
   attach() {
     const opts =
@@ -573,8 +789,9 @@ Object.assign(actions, {
           ]
         : [
             ["相机", "Camera"],
-            ["照片", "ImageSquare"],
-            ["文件", "Paperclip"],
+            ["照片", "ImageSquare", live ? "photo" : "placeholder"],
+            ...(live && selectedModel()?.imageGeneration ? [["生成图像","ImageEdit","prepareImagePrompt"]] : []),
+            ["文件", "Paperclip", live ? "file" : "placeholder"],
             ["插件", "AtSign"],
           ];
     pop(
@@ -584,3 +801,162 @@ Object.assign(actions, {
     $(".attachments").style.bottom = app.offsetHeight - composer.offsetTop - composer.offsetHeight + "px";
   },
 });
+
+// Only start a browser recognizer that implements the on-device requirement.
+let cancelMic;
+composer.addEventListener("mousedown", e => {
+  if (e.target.closest('[data-act="dictate"], .micBar')) e.preventDefault();
+});
+function startDictation() {
+  if (cancelMic) return;
+  const chat = activeChat(), field = $("#editor");
+  if (!live || !selectedModel()?.cloudVoice || !accessToken || location.protocol !== "https:")
+    return toast("请先连接已开启云端听写的小窝服务。");
+  if (!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode)
+    return toast("浏览器无法录音，请检查麦克风权限。");
+  let context, stream, node, socket;
+  function releaseMic() {
+    stream?.getTracks().forEach(track => track.stop());
+    node?.disconnect();
+    context?.close().catch(()=>{});
+    context = null;
+  }
+  function failed() {
+    if (closed) return;
+    close();
+    toast("云端听写中断，已保留原草稿。");
+  }
+  let text = "", closed = false, timer, submit = false, final = false;
+  const row = document.createElement("div");
+  row.className = "micBar";
+  row.innerHTML = `<button id="cancelMic" aria-label="取消听写">${icon("XCrossed")}</button>
+    <div class="wave" aria-hidden="true"></div>
+    <button id="stopMic" aria-label="停止听写">${icon("StopSm")}</button>
+    <button id="sendMic" aria-label="转写并发送">${icon("ArrowUp")}</button>`;
+  const preview = document.createElement("div");
+  preview.className = "micPreview";
+  const words = document.createElement("span");
+  preview.append(document.createTextNode(chat.draft), words);
+  const empty = !chat.draft && !chat.quote && !chat.pending;
+  const suffix = value => value && chat.draft && !/\s$/.test(chat.draft) ? " " + value : value;
+  function animateBar(fromHeight, entering) {
+    if (reduced.matches) return;
+    const duration = 245;
+    const toHeight = composer.offsetHeight;
+    composer.animate([{scale:"1 1"}, {scale:"1.036 1", offset:.18}, {scale:"1 1"}], {duration});
+    if (toHeight !== fromHeight) {
+      composer.animate([{height:fromHeight + "px", minHeight:"46px"},
+                        {height:toHeight + "px", minHeight:"46px"}], {duration, easing:"ease-in-out"});
+    }
+    const button = entering ? $("#cancelMic") : $('[data-act="attach"]', composer);
+    button.animate([{rotate: entering ? "45deg" : "-45deg"}, {rotate:"0deg"}], {duration, easing:"ease-out"});
+    for (const el of entering ? row.querySelectorAll(":scope > :not(#cancelMic)") :
+      composer.querySelectorAll(".bar > :not([data-act=attach]), #editor")) {
+      el.animate([{opacity:0}, {opacity:1}], {duration:155, delay:75, fill:"backwards"});
+    }
+  }
+  const before = composer.offsetHeight;
+  composer.append(row, preview);
+  const stop = $("#stopMic"), arrow = $("#sendMic"), wave = $(".wave", row);
+  const blockEdit = e => e.preventDefault();
+  composer.classList.add("recording");
+  composer.classList.toggle("silentMic", empty);
+  preview.style.textIndent = field.style.textIndent;
+  animateBar(before, true);
+  field.addEventListener("beforeinput", blockEdit);
+  const leave = () => { if (document.hidden) close(); };
+  function close() {
+    if (closed) return;
+    closed = true;
+    cancelMic = null;
+    clearTimeout(timer);
+    document.removeEventListener("visibilitychange", leave);
+    field.removeEventListener("beforeinput", blockEdit);
+    const height = composer.offsetHeight;
+    composer.classList.remove("recording", "silentMic");
+    preview.remove();
+    row.remove();
+    animateBar(height, false);
+    releaseMic();
+    socket?.close();
+  }
+  cancelMic = close;
+  document.addEventListener("visibilitychange", leave);
+  $("#cancelMic").onclick = close;
+  function finish() {
+    if (closed) return;
+    close();
+    if (chat !== activeChat() || !field.isConnected) return;
+    if (!text) return toast("没有识别到文字，请重试。");
+    chat.draft += suffix(text);
+    expanded = true;
+    syncComposer();
+    if (submit && final && !chat.waiting && !job && !liveJob) return send();
+    field.setSelectionRange(chat.draft.length, chat.draft.length);
+  }
+  function stopInput(sendNow) {
+    if (closed) return;
+    if (stop.disabled) {
+      if (sendNow) submit = true;
+      return;
+    }
+    submit = sendNow;
+    stop.disabled = true;
+    stop.setAttribute("aria-label", "正在转写");
+    wave.classList.remove("speaking");
+    clearTimeout(timer);
+    timer = setTimeout(failed, 18000);
+    node.port.postMessage("stop");
+  }
+  stop.onclick = () => stopInput(false);
+  arrow.onclick = () => stopInput(true);
+  stop.disabled = arrow.disabled = true;
+  (async () => {
+    context = new AudioContext();
+    await context.resume();
+    if (closed) return;
+    await context.audioWorklet.addModule("/src/pcm.js");
+    if (closed) return;
+    stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount:1}});
+    if (closed) return releaseMic();
+    socket = new WebSocket("wss://" + location.host + "/api/voice");
+    socket.onclose = socket.onerror = failed;
+    timer = setTimeout(failed, 10000);
+    socket.onmessage = e => {
+      if (closed) return;
+      let event;
+      try { event = JSON.parse(e.data); } catch { return failed(); }
+      if (typeof event.final === "string" && stop.disabled) {
+        text = event.final.trim();
+        final = true;
+        return finish();
+      }
+      if (!chat.draft || !event.partial) return;
+      text += event.partial;
+      words.textContent = suffix(text);
+      preview.scrollTop = preview.scrollHeight;
+      if (!reduced.matches) words.animate([{color:"#009cff"}, {color:"inherit"}], {duration:450});
+    };
+    socket.onopen = () => {
+      if (closed) return;
+      try {
+        socket.send(accessToken);
+        node = new AudioWorkletNode(context,"chatnest-pcm");
+        node.port.onmessage = ({data}) => {
+          if (closed || socket.readyState !== 1) return;
+          if (data === "commit") {
+            releaseMic();
+            socket.send("commit");
+            return;
+          }
+          wave.classList.toggle("speaking", !stop.disabled && data.peak > .02);
+          socket.send(data.samples);
+        };
+        context.createMediaStreamSource(stream).connect(node).connect(context.destination);
+        stop.disabled = arrow.disabled = false;
+        clearTimeout(timer);
+        timer = setTimeout(() => stopInput(false), 55000);
+      } catch { failed(); }
+    };
+  })().catch(failed);
+}

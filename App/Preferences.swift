@@ -28,9 +28,18 @@ struct SavedNote: Identifiable, Codable, Equatable {
 }
 
 struct LocalPreferences: Codable, Equatable {
+    var favoriteAssets: [UUID]?
     var nickname = "莺"
     var avatar = "🌙"
     var behavior = ResponsePreferences()
+    var presets: [String: ResponsePreferences]?
+    var global: String?
+    var memoryGuidance: String?
+    var projectInfo: [String:ProjectInfo]?
+    var projects: [String:String]?
+    var bindings: [String:String]?
+    var cloudRevision: Int?
+    var pendingCloud: Bool?
     var enabled = true
     var automatic = true
     var notes = SavedNote.examples
@@ -60,19 +69,174 @@ struct LocalPreferences: Codable, Equatable {
     }
 }
 
-// Only this application's local preview uses these values.
+// Each connected endpoint has its own preferences, separate from demo fixtures.
 @MainActor final class PreferenceStore: ObservableObject {
-    private static let key = "chatnest.localPreferences.v1"
+    private let key: String
+    let live: Bool
     private let defaults: UserDefaults?
+    var hasSavedMemories: Bool { cloud?.models.contains(where: { $0.savedMemories == true }) == true }
+    @Published var cloud: HarnessConnection?
+    @Published var versions: [PreferenceVersion] = []
+    @Published var status = ""
+    @Published var syncing = false
+    @Published var conflict: PreferenceResult?
+    private var applying = false
     @Published var value: LocalPreferences {
         didSet {
-            if let defaults, let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: Self.key) }
+            if live && !applying && CloudValue(value) != CloudValue(oldValue) {
+                value.pendingCloud = true
+                Task { await sync() }
+            }
+            if let defaults, let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: key) }
         }
     }
-    init(defaults: UserDefaults?) {
+    init(defaults: UserDefaults?, scope: String? = nil) {
+        live = scope != nil
+        key = "chatnest.localPreferences.v1" + (scope.map { "." + $0 } ?? "")
+        var initial = LocalPreferences()
+        if scope != nil {
+            initial.behavior.chat = ""
+            initial.behavior.kernel = ""
+            initial.enabled = false
+            initial.notes = []
+        }
         self.defaults = defaults
         value =
-            defaults?.data(forKey: Self.key).flatMap { try? JSONDecoder().decode(LocalPreferences.self, from: $0) }
-            ?? LocalPreferences()
+            defaults?.data(forKey: key).flatMap { try? JSONDecoder().decode(LocalPreferences.self, from: $0) }
+            ?? initial
+    }
+}
+
+/// Deliberately excludes note contents, account data, transcripts and credentials.
+struct CloudValue: Codable, Equatable {
+    var global: String
+    var memoryGuidance: String?
+    var behavior: ResponsePreferences
+    var presets: [String:ResponsePreferences]
+    var projectInfo: [String:ProjectInfo]?
+    var projects: [String:String]
+    var bindings: [String:String]
+    var enabled: Bool
+    var automatic: Bool
+    init(_ value: LocalPreferences) {
+        global = value.global ?? ""
+        memoryGuidance = value.memoryGuidance ?? ""
+        behavior = value.behavior
+        presets = value.presets ?? [:]
+        projectInfo = value.projectInfo
+        projects = value.projects ?? [:]
+        bindings = value.bindings ?? [:]
+        enabled = value.enabled
+        automatic = value.automatic
+    }
+    func merge(into local: inout LocalPreferences) {
+        local.global = global
+        local.memoryGuidance = memoryGuidance
+        local.behavior = behavior
+        local.presets = presets
+        local.projectInfo = projectInfo
+        local.projects = projects
+        local.bindings = bindings
+        local.enabled = enabled
+        local.automatic = automatic
+    }
+}
+
+struct PreferenceVersion: Codable, Identifiable {
+    var revision: Int
+    var date: String
+    var id: Int { revision }
+}
+struct PreferenceResult: Codable {
+    var revision: Int
+    var versions: [PreferenceVersion]
+    var value: CloudValue?
+}
+struct PreferenceCommand: Encodable {
+    var purpose = "preferences"
+    var operation: String
+    var revision: Int?
+    var version: Int?
+    var value: CloudValue?
+}
+
+extension PreferenceStore {
+    func connect(_ connection: HarnessConnection) {
+        let firstConnection = cloud == nil
+        cloud = connection
+        guard firstConnection else { return }
+        Task { [weak self] in await self?.sync() }
+        Task { [weak self] in
+            for await _ in NotificationCenter.default.notifications(named: UIApplication.didBecomeActiveNotification) {
+                guard let self, self.cloud != nil else { return }
+                await self.sync()
+            }
+        }
+    }
+    func accept(_ result: PreferenceResult) {
+        applying = true
+        defer { applying = false }
+        var local = value
+        result.value?.merge(into: &local)
+        local.cloudRevision = result.revision
+        local.pendingCloud = false
+        value = local
+        versions = result.versions
+        conflict = nil
+        status = result.revision == 0 ? "尚未保存" : "已同步 · v\(result.revision)"
+    }
+    func sync(force: Bool = false, restore: Int? = nil) async {
+        guard let cloud, !syncing, conflict == nil || force else { return }
+        syncing = true
+        defer {
+            syncing = false
+            #if CHATNEST_PRIVATE
+            // No instructions, audio, filenames or credentials in the USB health check.
+            let state = conflict != nil ? "conflict" : (status.hasPrefix("未同步") ? "failed" : "synced")
+            let voice = cloud.models.first?.cloudVoice == true ? "cloud-voice" : "no-voice"
+            let memory = hasSavedMemories ? "saved-memories" : "local-notes"
+            let images = cloud.models.first?.imageGeneration == true ? " image-generation" : ""
+            try? Data((state + " " + voice + " " + memory + images).utf8).write(
+                to: URL.cachesDirectory.appending(path: "preference-status.txt"), options: .atomic)
+            #endif
+        }
+        let saving = force || value.pendingCloud == true
+        let snapshot = CloudValue(value)
+        let revision = conflict?.revision ?? value.cloudRevision ?? 0
+        let command = PreferenceCommand(operation: restore != nil ? "restore" : saving ? "save" : "get",
+            revision: revision, version: restore, value: saving && restore == nil ? snapshot : nil)
+        status = "正在同步…"
+        do {
+            let result = try await cloud.cloud(command)
+            guard self.cloud != nil else { return }
+            if snapshot != CloudValue(value) {
+                if saving || restore != nil { value.cloudRevision = result.revision }
+                Task { await sync() }
+                return
+            }
+            if !saving && restore == nil && value.cloudRevision == nil && result.revision > 0,
+               result.value != snapshot, let existing = defaults?.data(forKey: key), !existing.isEmpty {
+                conflict = result
+                status = "请选择版本"
+                return
+            }
+            accept(result)
+        } catch {
+            if !saving && restore == nil && !Task.isCancelled {
+                // A foreground transition can race the network reconnect.
+                try? await Task.sleep(for: .seconds(1))
+                if self.cloud != nil, let latest = try? await cloud.cloud(command),
+                   CloudValue(value) == snapshot, latest.revision == (value.cloudRevision ?? 0) {
+                    accept(latest)
+                    return
+                }
+            }
+            status = "未同步 · " + error.localizedDescription
+            if saving || restore != nil, let latest = try? await cloud.cloud(.init(operation: "get")),
+               latest.revision != revision {
+                if latest.value == CloudValue(value) { accept(latest) }
+                else { conflict = latest; status = "其他设备已修改，请选择版本" }
+            }
+        }
     }
 }

@@ -23,6 +23,9 @@ const actions = {},
 const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 const autoTheme = matchMedia("(prefers-color-scheme: dark)");
 const custom = {
+  SelectText: '<path d="M4 4v15a1 1 0 0 0 1 1h8M11 4h8a1 1 0 0 1 1 1v15M8 9h8m-8 4h5"/><circle cx="4" cy="4" r="1.5" fill="currentColor"/><circle cx="20" cy="20" r="1.5" fill="currentColor"/>',
+  Branch: '<path d="M3 12h5c5 0 5-7 10-7h3m-5 0h5v5m-9 4c2 3 3 5 6 5h3m-5 0h5v-5"/>',
+  Globe: '<circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4" ry="9.5"/><path d="M3 12h18"/>',
   Start:
     '<path fill="currentColor" d="M3.65 17.75V11Q3.65 9.45 4.9 8.45L10 4.55Q12 3.05 14 4.55L19.1 8.45Q20.35 9.45 20.35 11V17.75Q20.35 20 18.1 20H15.25V17A3.25 3.25 0 0 0 8.75 17V20H5.9Q3.65 20 3.65 17.75Z"/>',
   Mic: '<rect x="8" y="2.4" width="8" height="12.3" rx="4"/><path d="M4.6 13.8C7.2 20.35 16.8 20.35 19.4 13.8M12 18.8V22"/>',
@@ -69,11 +72,26 @@ const art = [
   "cardFinance",
   "cardSites",
 ];
+// Local interface preference. Keep the order and swatches in sync with ChatAccent on iOS.
+const chatAccents = [
+  {id:"blue", name:"蓝色", fill:"#2a7ffd", light:"#e7f1ff", dark:"#173b68", ink:"#fff"},
+  {id:"cyan", name:"青色", fill:"#00a5fe", light:"#e3f5ff", dark:"#003956"},
+  {id:"green", name:"绿色", fill:"#00b42d", light:"#e4f7e8", dark:"#103e26"},
+  {id:"lime", name:"青柠绿", fill:"#b5d60a", light:"#f1f7d6", dark:"#364514"},
+  {id:"yellow", name:"黄色", fill:"#ffc300", light:"#fff4ce", dark:"#503c09"},
+  {id:"orange", name:"橙色", fill:"#fe6400", light:"#ffeddf", dark:"#592d15"},
+  {id:"pink", name:"粉色", fill:"#fe17ae", light:"#ffe8f5", dark:"#581638"},
+  {id:"magenta", name:"洋红色", fill:"#e534e6", light:"#fce8fc", dark:"#501c51"},
+  {id:"purple", name:"紫色", fill:"#a155fd", light:"#f2e9ff", dark:"#38215e", ink:"#fff"},
+  {id:"black", name:"黑色", fill:"var(--ink)", light:"#f2f2f2", dark:"#414141"},
+];
+const currentAccent = () => chatAccents.find(a => a.id === prefs.chatAccent) ?? chatAccents.at(-1);
 const defaults = {
   name: "Kernel",
   nickname: "莺",
   avatar: "🌙",
   theme: 0,
+  chatAccent: "black",
   modern: true,
   animate: true,
   order: cards,
@@ -86,7 +104,8 @@ const defaults = {
   tone: "亲和友善",
   sliders: [2, 2, 0, 1],
 };
-const storageKey = "chatnest.web.1";
+if (live) Object.assign(defaults, { notes: [], instructions: ["", ""], memory: false });
+const storageKey = live ? "chatnest.live.1" : "chatnest.web.1";
 let prefs = structuredClone(defaults);
 try {
   Object.assign(prefs, JSON.parse(localStorage.getItem(storageKey)));
@@ -94,6 +113,13 @@ try {
 function applyTheme() {
   const dark = prefs.theme === 2 || (!prefs.theme && autoTheme.matches);
   document.documentElement.dataset.theme = dark ? "dark" : "light";
+  const accent = currentAccent(), neutral = accent.id === "black";
+  const style = document.documentElement.style;
+  style.setProperty("--bubble", dark ? accent.dark : accent.light);
+  style.setProperty("--bubbleink", neutral ? (dark ? "#fff" : "#0d0d0d") : "var(--ink)");
+  style.setProperty("--send-fill", neutral ? (dark ? "#fff" : "#000") : accent.fill);
+  style.setProperty("--create-fill", neutral ? (dark ? "#f2f2f2" : "#191919") : accent.fill);
+  style.setProperty("--button-ink", neutral && !dark ? "#fff" : accent.ink ?? "#0d0d0d");
   $("meta[name=theme-color]").content = dark ? "#000000" : "#fcfcfc";
 }
 function save() {
@@ -155,10 +181,10 @@ function pop(html, cls = "", done = null) {
 function menu(rows, heading = "") {
   return `<div class="menu glass">${heading ? "<small>" + esc(heading) + "</small>" : ""}${rows.map(([label, img, act, arg = "", extra = ""]) => btn(act, label, img, "label " + extra, arg, 22)).join("")}</div>`;
 }
-function placeMenu(rows, at) {
+function placeMenu(rows, at, content = menu(rows)) {
   const r = at.getBoundingClientRect(),
     a = app.getBoundingClientRect();
-  pop(menu(rows), "floating");
+  pop(content, "floating");
   const m = overlay.firstElementChild;
   m.style.left =
     Math.max(12, Math.min(a.width - m.offsetWidth - 12, r.right - a.left - m.offsetWidth)) + "px";
@@ -194,7 +220,9 @@ actions.placeholder = (arg, b) =>
   dialog(arg || b.getAttribute("aria-label") || b.innerText, { body: "本地预览版尚未接入这项服务。" });
 actions.about = () =>
   dialog("关于 ChatNest", {
-    body: "独立非官方项目。使用本地示例回复，不连接在线账户。",
+    body: live
+      ? "独立非官方项目。当前由自托管模型服务提供回复。"
+      : "独立非官方项目。使用本地示例回复，不连接在线账户。",
     accept: "许可声明",
     cancel: true,
     run: () => dialog("开源许可", { body: licenses }),

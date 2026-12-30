@@ -19,8 +19,7 @@
   --bar: #fdfdfd;
   --expanded: #fdfdfd;
   --typing: #fdfdfd;
-  --bubble: #ecf7ff;
-  --bubbleink: #265b83;
+  --attachment-ink: #265b83;
   --selected: #e8e8e8;
   --inactive: #7f7e7f;
   --accent: #009fff;
@@ -44,8 +43,7 @@
   --bar: #131313;
   --expanded: #282828;
   --typing: #111;
-  --bubble: #003956;
-  --bubbleink: #d5eeff;
+  --attachment-ink: #d5eeff;
   --selected: #4e4e4e;
   --inactive: #888;
   --accent: #039cff;
@@ -326,43 +324,25 @@ h3 {
   box-shadow: inset 0 0 0 0.75px var(--edge);
 }
 [data-theme="dark"] .home #top .glass {
-  background: #272727d6;
+  background: #181818f2;
 }
+[data-theme="dark"] .home:has(#welcome:not([hidden])) #top { background: none; }
+[data-theme="dark"] .home #composer { box-shadow: inset 0 0 0 0.8px #ffffff22; }
 #welcome {
   position: absolute;
-  left: 0;
-  right: 0;
-  transform: translateY(-22px);
+  inset-inline: 20px;
+  transform: translateY(-50%);
   text-align: center;
+  font-size: 19px;
+  line-height: 23px;
   display: grid;
-  gap: 7px;
+  gap: 6px;
   transition: top 0.32s;
+  pointer-events: none;
 }
-#welcome > span {
-  color: var(--placeholder);
-}
-#suggestion {
-  margin: 14px 28px 0;
-  text-align: left;
-  background: var(--nav);
-  border-radius: 30px;
-  min-height: 70px;
-  justify-content: start;
-  padding: 15px 16px;
-  gap: 12px;
-  font-weight: 500;
-  font-size: 14px;
-}
-#suggestion small {
-  font-size: 14px;
-  margin-top: 3px;
-}
-#suggestion svg {
-  color: var(--accent);
-}
-.expanded #suggestion {
-  display: none;
-}
+#welcome strong { font-weight: 400; }
+#welcome > span { color: #676767; }
+[data-theme="dark"] #welcome > span { color: #afafaf; }
 #feed {
   padding: calc(var(--top) + 68px) 20px calc(var(--dock) + 55px);
   outline: none;
@@ -390,17 +370,49 @@ h3 {
   line-height: 24px;
   min-width: 0;
 }
-.excerpt {
+.excerpt .icon { vertical-align: -2px; }
+.inlineQuote {
+  position: absolute;
+  left: 16px;
+  z-index: 1;
+  display: block;
+  max-width: 66%;
+  line-height: 24px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--attachment-ink);
+}
+.quoteAction {
+  position: absolute;
+  z-index: 8;
+  height: 44px;
+  border-radius: 24px;
+  padding: 0 18px;
+}
+.branchMarker {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-weight: 500;
-  font-size: 15px;
-  line-height: 21px;
-  margin-bottom: 4px;
-  min-width: 0;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--muted);
+  white-space: nowrap;
 }
-.excerpt span,
+.branchMarker button {
+  display: block;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-decoration: underline;
+}
+.branchMarker::before, .branchMarker::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid currentColor;
+  opacity: .35;
+}
+.replyOptions hr { margin: 8px 24px; border: 0; border-top: 1px solid var(--subtle); }
+.menu.replyOptions button { height: auto; min-height: 42px; text-align: left; padding-block: 6px; }
 .thread span,
 .profile b,
 .plugin span,
@@ -414,6 +426,8 @@ h3 {
 .answer {
   min-width: 0;
   user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
 }
 .answer > * + * {
   margin-top: 24px;
@@ -518,7 +532,12 @@ pre code {
 }
 @keyframes reveal {
   from {
+    color:#509ac1;
     opacity: 0.04;
+  }
+  42% {
+    color:color-mix(in srgb, var(--ink) 40%, #509ac1);
+    opacity:0.63;
   }
   to {
     opacity: 1;
@@ -605,8 +624,8 @@ pre code {
   width: 31px;
   height: 31px;
   margin: 0 6px 0 3px;
-  background: var(--accent);
-  color: white;
+  background: var(--send-fill);
+  color: var(--button-ink);
   border-radius: 50%;
 }
 .expanded #composer {
@@ -639,7 +658,7 @@ pre code {
   gap: 6px;
   align-items: center;
   justify-content: space-between;
-  color: var(--bubbleink);
+  color: var(--attachment-ink);
   padding: 0 0 8px 0;
 }
 .context button {
@@ -706,6 +725,9 @@ pre code {
 #app.keyboard {
   --bottom: 14px;
 }
+#stage.home.expanded:has(#tabs:not([hidden])) #composer {
+  bottom: calc(var(--bottom) + 48px);
+}
 .keyboard .expanded #composer {
   bottom: 12px;
 }
@@ -745,3 +767,93 @@ pre code {
     -webkit-text-fill-color: var(--muted);
   }
 }
+.streamText {white-space: pre-wrap; overflow-wrap:anywhere;}
+
+.trace { overflow:hidden; color: var(--placeholder); font-size:17px; line-height:26px; }
+
+.trace:not(.liveTrace) .traceBody {
+  animation: traceIn .22s ease-out both;
+  padding: 15px 0 14px;
+  border-bottom: 1px solid var(--line);
+}
+.traceTitle { display:flex; align-items:center; gap:7px; min-height:26px; font-weight:400; }
+.traceTitle .thinking { align-self:center; }
+.chev {
+  width:7px;height:7px; border:solid currentColor; border-width:1.5px 1.5px 0 0;
+  transform:rotate(45deg); transition:transform .2s;
+}
+[aria-expanded=true] .chev { transform:rotate(135deg) translate(-1px,1px); }
+.preface { color:var(--ink); margin-bottom:15px; line-height:25.67px }
+.preface p + p { margin-top:12px }
+.traceBody > .thinking { width:fit-content }
+.sites { display:flex; flex-wrap:wrap; gap:6px; margin-top:9px; animation: traceIn .22s ease-out both; }
+.site,.cite {
+  display:inline-flex; align-items:center; gap:4px;
+  width:fit-content; max-width:100%; height:27px; padding:0 9px 0 4px;
+  font-size:12.5px; line-height:1; font-weight:400;
+  background:var(--subtle); border-radius:20px; text-decoration:none; color:var(--muted);
+}
+.site.more { padding-left:9px }
+.site span:last-child,.cite span:last-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.mark {
+  position:relative; display:inline-grid; place-items:center;
+  flex:none; width:19px;height:19px; border-radius:50%; overflow:hidden;
+  font:700 11px/1 system-ui; background:hsl(var(--h) 57% 44%);color:white;
+  animation: traceIn .24s .08s ease both;
+}
+.mark.skeleton {background:var(--border);width:16px;height:16px}
+.mark img {position:absolute;inset:0;width:100%;height:100%;background:var(--canvas);object-fit:contain;}
+.cite { height:19px; padding:0 6px; vertical-align:middle; font-size:9.5px; margin-inline:2px; }
+.cite .mark {width:11px;height:11px;font-size:8px}
+.answer > .trace + *, .trace + .line {margin-top:14px}
+.answer .prose > * + * {margin-top:24px}
+.answer .prose > .bullet + .bullet {margin-top:2px}
+@keyframes traceIn {from {opacity:0;transform:translateY(-3px)} to{opacity:1;transform:none}}
+.recording .bar { display: none; }
+.recording #editor { opacity: 0; pointer-events: none; }
+#stage.home.expanded #composer:not(:focus-within) { left: 20px; right: 20px; }
+.expanded #composer.silentMic { min-height: 46px; padding: 0; border-radius: 23px; }
+.recording #editor { position: absolute; inset: 0; }
+.micPreview { color: var(--placeholder); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 24px; max-height: 144px; overflow: hidden; }
+.silentMic .micPreview { display: none; }
+.micPreview::after { content: ""; display: inline-block; height: 20px; width: 2px; vertical-align: middle; background: #009cff; }
+.micBar {
+  position: absolute;
+  inset: auto 0 0;
+  height: 46px;
+  display: flex;
+  align-items: center;
+}
+.micBar button {
+  width: 32px;
+  height: 32px;
+  margin: 0 7px;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  border-radius: 50%;
+}
+#sendMic { background: var(--send-fill); color: var(--button-ink); }
+#stopMic:disabled .icon { display: none; }
+#stopMic:disabled::before {
+  content: "";
+  width: 14px; height: 14px;
+  border-radius: 50%;
+  border: 2px solid #8888;
+  border-right-color: transparent;
+  animation: micTurn .8s linear infinite;
+}
+@keyframes micTurn { to { transform: rotate(360deg); } }
+.micBar .wave {
+  margin: 0 7px;
+  flex: 1;
+  height: 3px;
+  background: linear-gradient(to right, transparent, currentColor 70%);
+  opacity: .54;
+  mask: radial-gradient(circle, #000 1.4px, transparent 1.6px) left center / 5.6px 3px repeat-x;
+}
+.micBar .wave.speaking {
+  height: 26px;
+  background: repeating-linear-gradient(90deg, currentColor 0 3px, transparent 3px 5.6px);
+  mask: radial-gradient(ellipse, #000 30%, transparent 69%) left center / 42px 100%;
+  animation: micSpeech .85s ease-in-out infinite alternate;
+}
+@keyframes micSpeech { to { transform: scaleY(.25); mask-position: -42px center; } }

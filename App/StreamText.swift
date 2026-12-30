@@ -41,7 +41,9 @@ struct StreamText: View {
             guard !bounds.isEmpty else { continue }
             let end = result.characters.index(result.endIndex, offsetBy: bounds.upperBound - count)
             let start = result.characters.index(end, offsetBy: -bounds.count)
-            result[start..<end].foregroundColor = ink.opacity(RevealTrail.opacity(age: now - batch.start))
+            let opacity = RevealTrail.opacity(age: now - batch.start)
+            let tint = Color(uiColor: Nest.pair(0x397b9d, 0x90c9e9))
+            result[start..<end].foregroundColor = (opacity < 0.55 ? tint : ink).opacity(opacity)
         }
         return result
     }
@@ -49,11 +51,12 @@ struct StreamText: View {
 
 /// Sweep a highlight through the glyphs without moving their baseline.
 struct ThinkingLabel: View {
+    var label = "正在思考"
     @State private var start = ProcessInfo.processInfo.systemUptime
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Text("正在思考")
+        Text(label)
             .font(.system(size: 17))
             .foregroundStyle(Color(uiColor: Nest.pair(0x838383, 0x999999)))
             .overlay {
@@ -74,7 +77,7 @@ struct ThinkingLabel: View {
                             startPoint: .init(x: center - 0.75, y: 0.5),
                             endPoint: .init(x: center + 0.75, y: 0.5))
                     }
-                    .mask(Text("正在思考").font(.system(size: 17)))
+                    .mask(Text(label).font(.system(size: 17)))
                     .accessibilityHidden(true)
                 }
             }

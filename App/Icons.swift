@@ -27,6 +27,18 @@ enum ChatIcon {
     static let archive = UIImage(resource: .sdkArchive)
     static let unarchive = UIImage(resource: .sdkUnarchive)
     static let trash = UIImage(resource: .sdkTrashRemove)
+    static let menuCopy = draw(21) { _ in
+        copy.draw(in: CGRect(x: 0, y: 0, width: 21, height: 21))
+    }
+    static let selectText = draw(21, weight: 1.7) { c in
+        c.start(3, 3); c.line(3, 16); c.quad(3, 18, 5, 18); c.line(12, 18)
+        c.start(9, 3); c.line(16, 3); c.quad(18, 3, 18, 5); c.line(18, 18)
+        c.start(7, 8.5); c.line(14, 8.5)
+        c.start(7, 12); c.line(11, 12)
+        c.strokePath()
+        c.fillEllipse(in: CGRect(x: 1, y: 1, width: 4, height: 4))
+        c.fillEllipse(in: CGRect(x: 16, y: 16, width: 4, height: 4))
+    }
     static let menuShare = UIImage(resource: .sdkShare)
     static let info = UIImage(resource: .sdkInfo)
     static let camera = UIImage(resource: .sdkCamera)

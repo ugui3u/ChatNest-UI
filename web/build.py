@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "dist"
 SITE = OUT / "site"
 files = ["index.html", "icon.svg", "icon-192.png", "icon-512.png", "manifest.webmanifest",
-         "LICENSE", "OpenAI-Icons-LICENSE.txt"]
+         "LICENSE", "OpenAI-Icons-LICENSE.txt", "src/SiteIcons.json"]
 files.extend(sorted("src/" + p.name for p in (ROOT / "src").iterdir() if p.suffix in (".js", ".css")))
 
 
@@ -23,6 +23,7 @@ def standalone():
                   lambda m: "<style>\n" + read(m[1]) + "</style>", html)
     html = re.sub(r'<script src="\./(src/[^"]+)"></script>',
                   lambda m: "<script>\n" + read(m[1]).replace("</script", r"<\/script") + "\n</script>", html)
+    html = html.replace("let siteIcons = {};", "let siteIcons = " + read("src/SiteIcons.json") + ";")
     icon = base64.b64encode((ROOT / "icon.svg").read_bytes()).decode()
     html = html.replace("./icon.svg", "data:image/svg+xml;base64," + icon)
     html = re.sub(r'<link rel="apple-touch-icon"[^>]*>', "", html)

@@ -4,17 +4,47 @@ let archived = false,
   category = 0,
   pinnedOnly = false;
 const findThread = (id) => threads.find((t) => t.id === id);
-function openDrawer() {
+let drawerProgress = 0, drawerFrame = 0;
+function paintDrawer(value) {
+  const p = drawerProgress = Math.min(1, Math.max(0, value));
+  const t = Math.min(1, Math.max(0, (p - 0.26) / 0.22));
+  drawer.style.setProperty("--frost", 16 * p + "px");
+  drawer.style.setProperty("--left-frost", 27 * p + "px");
+  drawer.style.setProperty("--shade", p);
+  drawer.style.setProperty("--reveal", t * t * (3 - 2 * t));
+  drawer.style.setProperty("--shift", reduced.matches ? "0px" : (p - 1) * 32 + "%");
+}
+function finishDrawer(open) {
+  cancelAnimationFrame(drawerFrame);
+  const from = drawerProgress, to = open ? 1 : 0, start = performance.now();
+  const duration = reduced.matches ? 0 : 340 * Math.sqrt(Math.abs(to - from));
+  function step(now) {
+    const t = duration ? Math.max(0, Math.min(1, (now - start) / duration)) : 1;
+    paintDrawer(from + (to - from) * (1 - (1 - t) ** 3));
+    if (t < 1) drawerFrame = requestAnimationFrame(step);
+    else if (!open) hideDrawer();
+  }
+  step(start);
+}
+function openDrawer(dragging = false) {
+  cancelMic?.();
+  cancelAnimationFrame(drawerFrame);
   setCompact();
   archived = false;
   drawDrawer();
+  if (drawer.hidden) paintDrawer(0);
   drawer.hidden = false;
   drawer.inert = false;
   stage.inert = true;
+  if (dragging !== true) finishDrawer(true);
 }
-function closeDrawer() {
+function hideDrawer() {
+  cancelAnimationFrame(drawerFrame);
   drawer.hidden = true;
   stage.inert = false;
+}
+function closeDrawer() {
+  finishDrawer(false);
 }
 function drawDrawer() {
   const shown = threads.filter((t) => t.archived === archived && (t.draft.trim() || t.rows.length));
@@ -42,6 +72,8 @@ function historyMenu(t) {
     [
       pin,
       ["重命名", "Pencil", "rename", t.id],
+      ...(selectedModel()?.cloudPreferences && (t.projectKey || Object.keys(prefs.projects ?? {}).length)
+        ? [["移动到项目","cardFolder","moveProject",t.id]] : []),
       ["锁定聊天", "LockKeyHole", "placeholder"],
       [t.archived ? "取消归档" : "归档", t.archived ? "Unarchive" : "Archive", "archive", t.id],
       ["删除", "TrashRemove", "deleteChat", t.id, "red"],
@@ -67,6 +99,7 @@ function preview(id) {
   paper.scrollTop = paper.scrollHeight;
 }
 function historyChange(t) {
+  persistChats();
   hideOverlay();
   if (t === current && (t.archived || !threads.includes(t))) {
     stopReply();
@@ -105,8 +138,7 @@ function results() {
     btn("filter", "筛选", "SettingsSlider", pinnedOnly ? "blue" : "", "", 20) +
     categories.map((t, i) => btn("category", t, "", category === i ? "chosen" : "", i)).join("");
   let rows = searchList.filter((v) => (!pinnedOnly || v.pinned) && (!archived || v.kind === 1));
-  if (q)
-    rows = rows.filter((v) => (!category || v.kind === category) && matches(v.title + " " + v.text, q));
+  if (q) rows = rows.filter((v) => (!category || v.kind === category) && matches(v.title + " " + v.text, q));
   else
     rows = [...new Set([...recent, ...rows.map((r) => r.id)])]
       .map((id) => rows.find((r) => r.id === id))
@@ -192,6 +224,7 @@ Object.assign(actions, {
       value: t.title,
       accept: "保存",
       run: (v) => {
+        delete t.pendingTitle;
         t.title = v;
         historyChange(t);
       },

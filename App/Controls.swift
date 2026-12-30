@@ -14,6 +14,8 @@ extension ChatController {
         left.addAction(
             UIAction { [weak self] _ in
                 guard let self else { return }
+                if self.inProjectChat { self.returnToProject(); return }
+                self.workspace.dictation?.cancel()
                 self.history.update(self.store)
                 self.history.show(true)
             }, for: .touchUpInside)
@@ -24,7 +26,25 @@ extension ChatController {
         more.showsMenuAsPrimaryAction = true
         more.menu = UIMenu(children: [
             UIAction(title: "新建聊天", image: ChatIcon.compose) { [weak self] _ in
-                self?.store.newChat()
+                guard let self else { return }
+                if self.inProjectChat, let key = self.store.current.projectKey {
+                    self.store.newChat(project: key)
+                    self.composer.focus()
+                } else {
+                    self.store.newChat()
+                }
+            },
+            UIDeferredMenuElement.uncached { [weak self] done in
+                guard let self else { done([]); return }
+                let prefs=self.workspace.preferences.value
+                let id=self.store.selected
+                var choices=prefs.projectIDs.map { key in
+                    UIAction(title:prefs.info(key).name,state:self.store.current.projectKey==key ? .on : .off) { [weak self] _ in self?.store.assignProject(key,to:id) }
+                }
+                if self.store.current.projectKey != nil {
+                    choices.append(UIAction(title:"移出项目"){ [weak self] _ in self?.store.assignProject(nil,to:id) })
+                }
+                done(choices.isEmpty ? [] : [UIMenu(title:"移动到项目",image:UIImage(systemName:"folder"),children:choices)])
             },
             UIAction(title: "置顶或取消置顶", image: ChatIcon.pin) { [weak self] _ in
                 guard let self else { return }
@@ -32,14 +52,19 @@ extension ChatController {
             },
         ])
         voice.addAction(UIAction { [weak self] _ in self?.placeholder("语音对话") }, for: .touchUpInside)
-        composer.mic.addAction(UIAction { [weak self] _ in self?.placeholder("语音输入") }, for: .touchUpInside)
+        composer.mic.addAction(UIAction { [weak self] _ in self?.dictate() }, for: .touchUpInside)
         composer.attachment.addAction(
             UIAction { [weak self] _ in
                 guard let self else { return }
-                AttachmentMenu { [weak self] in self?.placeholder($0) }.show(over: self.composer)
+                let model = self.workspace.connection?.models.first { $0.id == self.store.model }
+                AttachmentMenu(canGenerate: model?.imageGeneration == true) { [weak self] option in
+                    if option == "生成图像" { self?.composer.prepareImagePrompt() }
+                    else { self?.chooseAttachment(option) }
+                }.show(over: self.composer)
             }, for: .touchUpInside)
-        history.onEdgeOpen = { [weak self] in
+        history.onSwipeOpen = { [weak self] in
             guard let self else { return }
+            self.workspace.dictation?.cancel()
             self.history.update(self.store)
         }
         history.action = { [weak self] event in
@@ -100,26 +125,35 @@ extension ChatController {
     }
 
     private func updateModelTitle() {
-        let title = NSMutableAttributedString(string: " " + store.model, attributes: [.foregroundColor: Nest.icon])
+        let title = NSMutableAttributedString(string: " " + ChatPresentation.modelTitle(store.model), attributes: [.foregroundColor: Nest.icon])
         title.append(
             NSAttributedString(
-                string: " " + EffortPanel.names[store.effort],
+                string: " " + (adjustable ? EffortPanel.names[store.effort] : "自动"),
                 attributes: [.foregroundColor: UIColor.secondaryLabel]))
         composer.model.setAttributedTitle(title, for: .normal)
     }
-    private func updateModel() {
+    private var adjustable: Bool {
+        workspace.connection?.models.first { $0.id == store.model }?.adjustable ?? true
+    }
+    func updateModel() {
         updateModelTitle()
-        effort.models.setTitle(store.model, for: .normal)
+        effort.models.setTitle(ChatPresentation.modelTitle(store.model), for: .normal)
         effort.level = store.effort
-        effort.models.menu = UIMenu(
-            children: ["6.3 Astra", "GPT-5.5", "GPT-5.4 mini"].map { name in
-                UIAction(title: name, state: store.model == name ? .on : .off) { [weak self] _ in
+        effort.adjustable = adjustable
+        let menu = UIMenu(
+            children: (workspace.connection?.models.map(\.id) ?? ["6.3 Astra", "GPT-5.5", "GPT-5.4 mini"]).map { name in
+                UIAction(title: ChatPresentation.modelTitle(name), state: store.model == name ? .on : .off) { [weak self] _ in
                     self?.store.model = name
+                    self?.saveSession()
                     self?.updateModel()
                 }
             })
+        effort.models.menu = menu
+        composer.model.menu = adjustable ? nil : menu
+        composer.model.showsMenuAsPrimaryAction = !adjustable
     }
     private func toggleEffort(_ visible: Bool) {
+        if visible && !adjustable { return }
         if visible { effort.isHidden = false; effort.alpha = 0 }
         UIView.animate(
             withDuration: 0.22,
@@ -134,11 +168,32 @@ extension ChatController {
         present(alert, animated: true)
     }
     func reply(_ action: ReplyAction) {
+        workspace.dictation?.cancel()
         switch action {
-        case .retry: store.retry()
+        case .retry(let id, let search): store.retry(at: id, search: search)
+        case .branch(let id): store.branch(at: id)
+        case .parent(let id): if !store.active { store.select(id) }
         case .quote(let text):
-            store.quote(ReplyExcerpt.plain(text))
-            composer.focus()
+            beginQuote(text)
+        case .selectText(let text):
+            let sheet = UIViewController()
+            sheet.title = "选择文本"
+            let body = UITextView()
+            body.font = .preferredFont(forTextStyle: .body)
+            body.textContainerInset = UIEdgeInsets(top: 20, left: 16, bottom: 20, right: 16)
+            body.isEditable = false
+            body.text = text
+            sheet.view = body
+            sheet.navigationItem.leftBarButtonItem = UIBarButtonItem(
+                systemItem: .cancel, primaryAction: UIAction { [weak sheet] _ in sheet?.dismiss(animated: true) })
+            sheet.navigationItem.rightBarButtonItem = UIBarButtonItem(
+                title: "引用", primaryAction: UIAction { [weak self, weak sheet, weak body] _ in
+                    guard let body else { return }
+                    let selected = body.selectedTextRange.flatMap { body.text(in: $0) } ?? ""
+                    let snippet = selected.isEmpty ? body.text ?? "" : selected
+                    sheet?.dismiss(animated: true) { self?.beginQuote(snippet) }
+                })
+            present(UINavigationController(rootViewController: sheet), animated: true)
         case .share(let text):
             present(UIActivityViewController(activityItems: [text], applicationActivities: nil), animated: true)
         case .speak(let text):

@@ -1,6 +1,7 @@
 import SwiftUI
+import Combine
 
-enum SettingsRoute: Hashable { case settings, account, customize, behavior, memory, saved, plugins }
+enum SettingsRoute: Hashable { case settings, general, referencePhotos, harness, account, customize, behavior, memory, saved, plugins }
 
 struct SettingsFlow: View {
     @ObservedObject var model: Workspace
@@ -17,7 +18,10 @@ struct SettingsFlow: View {
         let store = model.preferences
         Group {
             switch route {
+            case .harness: HarnessSettings(model: model)
             case .settings: NestSettings(model: model, preferences: store) { path.append($0) }
+            case .general: GeneralSettings(model: model, store: store) { path.append(.referencePhotos) }
+            case .referencePhotos: ReferencePhotos(directory: model.referenceDirectory)
             case .account: AccountSettings(store: store)
             case .customize: PersonalSettings(store: store) { path.append($0) }
             case .behavior: BehaviorSettings(store: store, name: model.name)
@@ -26,7 +30,7 @@ struct SettingsFlow: View {
             case .plugins: PluginGallery(store: store)
             }
         }.toolbar(.hidden, for: .navigationBar)
-            .background(SettingsEdgeNavigation())
+            .background(SettingsBackNavigation())
     }
 }
 
@@ -175,10 +179,62 @@ struct AccountSettings: View {
     }
 }
 
+/// Recognize above the vertical scroll views, including drags that begin on a row.
+@MainActor
+final class PageBackPan: NSObject, UIGestureRecognizerDelegate {
+    enum Event { case drag(CGFloat), cancel, finish }
+    let events = PassthroughSubject<Event, Never>()
+    lazy var gesture: UIPanGestureRecognizer = {
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(move))
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = self
+        return pan
+    }()
+    func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        var node = touch.view
+        while let view = node {
+            if view is UITextField || view is UISlider || view is AttachmentMenu || view is EffortPanel { return false }
+            if let text = view as? UITextView, text.isEditable || text.selectedRange.length > 0 { return false }
+            if let scroll = view as? UIScrollView, scroll.contentSize.width > scroll.bounds.width + 1 { return false }
+            node = view.superview
+        }
+        return true
+    }
+    func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+        let velocity = gesture.velocity(in: gesture.view)
+        return velocity.x > abs(velocity.y) * 1.3
+    }
+    // Only one axis owns the drag. A vertical start fails shouldBegin immediately,
+    // while a rightward start keeps the list at its current scroll position.
+    func gestureRecognizer(_ recognizer: UIGestureRecognizer,
+                           shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        guard let host = recognizer.view, let scroll = other.view as? UIScrollView, scroll.isDescendant(of: host) else {
+            return false
+        }
+        return other === scroll.panGestureRecognizer && scroll.contentSize.width <= scroll.bounds.width + 1
+    }
+    @objc private func move(_ pan: UIPanGestureRecognizer) {
+        guard let view = pan.view else { return }
+        let dx = pan.translation(in: view).x
+        switch pan.state {
+        case .began, .changed: events.send(.drag(max(0, dx)))
+        case .ended:
+            let room = view.bounds.width - pan.location(in: view).x + dx
+            let threshold = max(36, min(view.bounds.width * 0.38, room * 0.60))
+            let projected = dx + pan.velocity(in: view).x * 0.15
+            events.send(dx > 18 && projected >= threshold ? .finish : .cancel)
+        default: events.send(.cancel)
+        }
+    }
+}
+
 /// SwiftUI disables the system edge gesture when hiding the navigation bar.
 /// Scope it to this sheet and prevent a pop at the root or during a transition.
-private struct SettingsEdgeNavigation: UIViewControllerRepresentable {
+private struct SettingsBackNavigation: UIViewControllerRepresentable {
     final class Controller: UIViewController, UIGestureRecognizerDelegate {
+        private let backPan = PageBackPan()
+        private var subscription: AnyCancellable?
+
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             guard let navigationController, let edge = navigationController.interactivePopGestureRecognizer else {
@@ -186,6 +242,24 @@ private struct SettingsEdgeNavigation: UIViewControllerRepresentable {
             }
             edge.delegate = self
             edge.isEnabled = navigationController.viewControllers.count > 1
+            guard edge.isEnabled, let screen = navigationController.topViewController else { return }
+            let pan = backPan.gesture
+            screen.view.addGestureRecognizer(pan)
+            pan.require(toFail: edge)
+            if #available(iOS 26.0, *), let native = navigationController.interactiveContentPopGestureRecognizer {
+                pan.require(toFail: native)
+            }
+            subscription = backPan.events.sink { [weak navigationController, weak screen] event in
+                guard case .finish = event, let navigationController, navigationController.topViewController === screen,
+                      navigationController.transitionCoordinator == nil else { return }
+                navigationController.popViewController(animated: true)
+            }
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            subscription = nil
+            backPan.gesture.view?.removeGestureRecognizer(backPan.gesture)
         }
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard let navigationController else { return false }

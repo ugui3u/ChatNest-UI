@@ -118,6 +118,7 @@ struct ExtraScreen: View {
                 Image(uiImage: kernel ? ChatIcon.attachment : ChatIcon.search).frame(width: 46, height: 46)
             }.accessibilityLabel(kernel ? "附件" : "搜索").accessibilityIdentifier("extraAction")
             TextField("", text: field, axis: .vertical)
+                .autocorrectionDisabled(!model.general.autocorrect)
                 .font(.system(size: 17)).lineLimit(1...5).focused($focused)
                 .overlay {
                     if !hasText && !focused {
@@ -126,19 +127,34 @@ struct ExtraScreen: View {
                 }
                 .accessibilityLabel(placeholder).accessibilityIdentifier(kernel ? "kernelInput" : "toolSearch")
             Button {
-                if !hasText { model.notice?("语音输入") } else if kernel { model.send() } else { model.query = "" }
+                if kernel && model.thinking && model.connection != nil {
+                    model.stopKernel()
+                } else if !hasText {
+                    model.dictate?()
+                } else if kernel {
+                    model.send()
+                } else {
+                    model.query = ""
+                }
             } label: {
-                if kernel && hasText {
-                    Image(uiImage: ChatIcon.send).frame(width: 32, height: 32).foregroundStyle(.white).background(
-                        Color.blue, in: Circle()
-                    ).frame(width: 46, height: 46)
+                if kernel && model.thinking && model.connection != nil {
+                    Image(systemName: "stop.circle.fill").font(.title).frame(width: 46, height: 46)
+                } else if kernel && hasText {
+                    Image(uiImage: ChatIcon.send).renderingMode(.template).chatSendButton(model.chatAccent)
                 } else {
                     Image(uiImage: hasText ? UIImage(resource: .sdkXCrossed) : ChatIcon.mic).frame(
                         width: 46, height: 46)
                 }
-            }.disabled(kernel && model.thinking).accessibilityIdentifier("extraSubmit")
-                .accessibilityLabel(hasText ? (kernel ? "发送" : "清空") : "语音输入")
-        }.padding(.vertical, hasText ? 2 : 0)
+            }.disabled(kernel && model.thinking && model.connection == nil).accessibilityIdentifier("extraSubmit")
+                .accessibilityLabel(kernel && model.thinking ? "停止生成" : hasText ? (kernel ? "发送" : "清空") : "语音输入")
+        }
+        .opacity(model.dictation == nil ? 1 : 0)
+        .allowsHitTesting(model.dictation == nil)
+        .accessibilityHidden(model.dictation != nil)
+        .overlay {
+            if model.tab != .home, let session = model.dictation { DictationBar(session: session, accent: model.chatAccent) }
+        }
+        .padding(.vertical, hasText ? 2 : 0)
             .background(Color(uiColor: Nest.bar).opacity(0.88), in: RoundedRectangle(cornerRadius: 23))
             .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 23))
             .shadow(color: .black.opacity(0.065), radius: 18, y: 4)
@@ -194,22 +210,32 @@ struct KernelChat: View {
                             ForEach(Array(model.messages.enumerated()), id: \.element.id) { index, message in
                                 let user = message.author == .user
                                 VStack(alignment: user ? .trailing : .leading, spacing: 4) {
-                                    if let item = model.sentAttachments[message.id] { AttachmentChip(item: item) }
+                                    if let file = message.attachment { AttachmentChip(item: KernelAttachment(file)) }
+                                    else if let item = model.sentAttachments[message.id] { AttachmentChip(item: item) }
+                                    if let record = message.activity { SearchActivityView(record: record) }
                                     if !message.text.isEmpty {
-                                        Text(verbatim: message.text).font(.system(size: 17)).lineSpacing(2.5)
-                                            .padding(.horizontal, 16).padding(.vertical, 12)
-                                            .foregroundStyle(user ? .white : Color(uiColor: Nest.ink))
-                                            .background(
-                                                user
-                                                    ? Color(red: 0, green: 0.64, blue: 1)
-                                                    : Color(uiColor: Nest.pair(0xf1f1f1, 0x242424)),
-                                                in: RoundedRectangle(cornerRadius: user ? 26 : 24)
-                                            )
-                                            .contextMenu {
-                                                Button("复制", image: .sdkCopy) {
-                                                    UIPasteboard.general.string = message.text
-                                                }
+                                        Group {
+                                            if message.activity != nil {
+                                                MarkdownBody(
+                                                    message.text,
+                                                    streaming: model.thinking && index == model.messages.count - 1)
+                                            } else {
+                                                Text(verbatim: message.text).font(.system(size: 17)).lineSpacing(2.5)
                                             }
+                                        }
+                                        .padding(.horizontal, 16).padding(.vertical, 12)
+                                        .foregroundStyle(Color(uiColor: user ? model.chatAccent.bubbleInk : Nest.ink))
+                                        .background(
+                                            user
+                                                ? Color(uiColor: model.chatAccent.bubble)
+                                                : Color(uiColor: Nest.pair(0xf1f1f1, 0x242424)),
+                                            in: RoundedRectangle(cornerRadius: user ? 26 : 24)
+                                        )
+                                        .contextMenu {
+                                            Button("复制", image: .sdkCopy) {
+                                                UIPasteboard.general.string = message.text
+                                            }
+                                        }
                                     }
                                     if user && message.id == model.messages.last(where: { $0.author == .user })?.id {
                                         Text("已读").font(.system(size: 12)).foregroundStyle(.secondary).padding(
@@ -222,7 +248,17 @@ struct KernelChat: View {
                                     .top, !user && index > 0 && model.messages[index - 1].author == .assistant ? -12 : 0
                                 )
                             }
-                            if model.thinking { ProgressView().frame(maxWidth: .infinity, alignment: .leading) }
+                            if model.thinking && model.messages.last?.author == .user {
+                                if let record = model.kernelState.pending {
+                                    SearchActivityView(record: record)
+                                } else {
+                                    ThinkingLabel(label: model.kernelState.progress).frame(
+                                        maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                            if let error = model.kernelError {
+                                Text(error).font(.footnote).foregroundStyle(.secondary)
+                            }
                             Color.clear.frame(height: model.barBottom + inputHeight - 2).id("end")
                                 .background(
                                     GeometryReader { end in
@@ -243,6 +279,7 @@ struct KernelChat: View {
                     }
                     .onPreferenceChange(EndPosition.self) { y in away = y > geo.size.height + 60 }
                     .onChange(of: model.messages.count) { withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
+                    .onChange(of: model.messages.last?.text) { if !away { proxy.scrollTo("end", anchor: .bottom) } }
                     .onChange(of: inputHeight) { if !away { proxy.scrollTo("end", anchor: .bottom) } }
                     .onChange(of: model.keyboardUp) { if !away { proxy.scrollTo("end", anchor: .bottom) } }
                     if away {

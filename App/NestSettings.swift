@@ -6,7 +6,6 @@ struct NestSettings: View {
     @State private var alert = ""
     @ObservedObject var preferences: PreferenceStore
     var push: (SettingsRoute) -> Void
-    @State private var general = false
     private let rows: [(String, ImageResource)] = [
         ("常规", .sdkSettingsCog), ("钱包", .sdkCreditCard), ("用量与限额", .sdkAnalytics), ("通知", .sdkBell),
         ("语音", .sdkVoice4Bars), ("安全防护", .sdkShieldCheck), ("账户安全与登录", .sdkLockKeyHole), ("Codex", .localDesktop),
@@ -23,9 +22,10 @@ struct NestSettings: View {
     {
         Button {
             switch title {
+            case "模型服务": push(.harness)
             case "账户": push(.account)
             case "自定义 ChatGPT": push(.customize)
-            case "常规": general = true
+            case "常规": push(.general)
             default: alert = title
             }
         } label: {
@@ -81,6 +81,7 @@ struct NestSettings: View {
                         Divider().padding(.leading, 52)
                         row("添加账户", .sdkPlusLg, disclosure: false)
                     }
+                    panel { row("模型服务", .sdkSettingsCog, detail: model.connection?.endpoint.host ?? "离线演示") }
                     panel { row("自定义 ChatGPT", .sdkSettingsSlider, detail: "个性、记忆、插件等") }
                     panel {
                         ForEach(rows.indices, id: \.self) { i in
@@ -110,27 +111,10 @@ struct NestSettings: View {
         }
         .font(.system(size: 17)).foregroundStyle(ink).buttonStyle(.plain)
 
-        .sheet(isPresented: $general) {
-            NavigationStack {
-                Form {
-                    Picker("外观", selection: $model.theme) {
-                        Text("跟随系统").tag(0)
-                        Text("浅色").tag(1)
-                        Text("深色").tag(2)
-                    }
-                    Toggle("头像动画", isOn: $model.animated)
-                    Section {
-                        Button("恢复默认卡片顺序") { model.order = ToolCard.allCases }
-                        if model.pinned != nil { Button("取消置顶") { model.pinned = nil } }
-                    }
-                }.navigationTitle("常规").navigationBarTitleDisplayMode(.inline)
-                    .toolbar { Button("完成") { general = false } }
-            }
-        }
         .alert(alert, isPresented: Binding(get: { !alert.isEmpty }, set: { if !$0 { alert = "" } })) {
             Button("好", role: .cancel) {}
         } message: {
-            Text(alert == "关于 ChatNest" ? "ChatNest 本地预览。对话使用示例回复，不连接在线账户。" : "本地预览版尚未接入这项服务。")
+            Text(alert == "关于 ChatNest" ? (model.connection == nil ? "当前使用离线示例回复。" : "当前使用自托管模型服务。") : "本地预览版尚未接入这项服务。")
         }
     }
 }
@@ -148,7 +132,8 @@ struct KernelProfileSettings: View {
                 }
                 Toggle("头像动画", isOn: $model.animated)
                 Section {
-                    Text("名称和头像动画仅在本机生效，聊天使用本地模拟回复。").font(.footnote).foregroundStyle(.secondary)
+                    Text(model.connection == nil ? "当前使用离线示例回复。" : "名称会用于助手对话，头像动画保存在本机。").font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
             }.navigationTitle("自定义 ChatGPT").navigationBarTitleDisplayMode(.inline)
                 .onAppear { name = model.name }

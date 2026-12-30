@@ -7,7 +7,7 @@ final class AttachmentMenu: UIControl {
     private var rows: [UIButton] = []
     private let rowHeight: CGFloat = 68
 
-    init(select: @escaping (String) -> Void) {
+    init(canGenerate: Bool = false, select: @escaping (String) -> Void) {
         super.init(frame: .zero)
         accessibilityViewIsModal = true
         layer.shadowOpacity = 0.1
@@ -24,9 +24,12 @@ final class AttachmentMenu: UIControl {
             menu.updateAppearance()
         }
         addAction(UIAction { [weak self] _ in self?.dismiss() }, for: .touchUpInside)
-        let options = [
+        var options = [
             ("相机", ChatIcon.camera), ("照片", ChatIcon.photo), ("文件", ChatIcon.paperclip), ("插件", ChatIcon.plugin),
         ]
+        if canGenerate {
+            options.insert(("生成图像", UIImage(systemName: "photo.badge.plus") ?? ChatIcon.photo), at: 2)
+        }
         for (title, image) in options {
             var config = UIButton.Configuration.plain()
             config.title = title

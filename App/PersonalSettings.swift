@@ -38,7 +38,8 @@ struct PersonalSettings: View {
                 group(services)
                 group(devices)
             }
-        }.alert(service, isPresented: Binding(get: { !service.isEmpty }, set: { if !$0 { service = "" } })) {
+        }
+        .alert(service, isPresented: Binding(get: { !service.isEmpty }, set: { if !$0 { service = "" } })) {
             Button("好", role: .cancel) {}
         } message: {
             Text("本地预览未连接此服务，也不会读取你的资料。")
@@ -51,15 +52,18 @@ struct BehaviorSettings: View {
     let name: String
     @State private var draft: ResponsePreferences
     @State private var kernel = false
+    @State private var showVersions = false
+    @State private var original: ResponsePreferences
     @Environment(\.dismiss) private var dismiss
     @FocusState private var editing: Bool
     init(store: PreferenceStore, name: String) {
         self.store = store
         self.name = name
         _draft = State(initialValue: store.value.behavior)
+        _original = State(initialValue: store.value.behavior)
     }
     private var saveButton: AnyView {
-        let changed = draft != store.value.behavior
+        let changed = draft != original
         return AnyView(
             Button {
                 store.value.behavior = draft
@@ -68,7 +72,8 @@ struct BehaviorSettings: View {
                 Image(.sdkCheckLg).foregroundStyle(.white).frame(width: 44, height: 44)
                     .background(changed ? Color.blue : Color.gray.opacity(0.34), in: Circle()).shadow(
                         color: .black.opacity(0.08), radius: 16, y: 5)
-            }.disabled(!changed).accessibilityLabel("保存行为").accessibilityIdentifier("behaviorSave"))
+            }.disabled(!changed || (store.live && !draft.isValidPreset) || store.syncing || store.conflict != nil || original != store.value.behavior).accessibilityLabel("保存行为")
+                .accessibilityIdentifier("behaviorSave"))
     }
     var body: some View {
         ScrollViewReader { proxy in
@@ -99,13 +104,32 @@ struct BehaviorSettings: View {
                             .accessibilityIdentifier("behaviorText")
                     }.id("editorPanel")
                     if kernel {
-                        Text("这里的指令只保存在本机。\(name) 当前使用示例回复，不会执行指令。")
+                        Text(store.live ? "助手会继承全局指令，这里的补充只用于助手对话。" : "这里的指令只保存在本机。\(name) 当前使用示例回复，不会执行指令。")
                             .font(.system(size: 13)).foregroundStyle(.secondary).padding(.horizontal, 20).padding(
                                 .top, 8)
                     } else {
+                        if store.live {
+                            Text("全局指令适用于所有聊天。项目内如有冲突，优先采用项目指令。")
+                                .font(.footnote).foregroundStyle(.secondary).padding(.horizontal,20).padding(.top,8)
+                        }
                         controls.padding(.top, 36)
                     }
+                    if store.live && !draft.isValidPreset { Text("每段指令最多 6000 个字符。").foregroundStyle(.red) }
+                    if store.live { PersonalityPresets(store: store, draft: $draft).padding(.top, 28) }
+                    if store.cloud != nil {
+                        PreferencePanel {
+                            SettingLine(title: "版本历史", detail: store.status, divider: false) { showVersions = true }
+                        }.padding(.top, 24)
+                        if original != store.value.behavior {
+                            Text("其他设备修改了回复方式。请先复制当前草稿，再载入最新版本。")
+                                .font(.footnote).foregroundStyle(.secondary)
+                            Button("载入最新版本") { original = store.value.behavior; draft = original }
+                        }
+                    }
                 }
+            }.sheet(isPresented: $showVersions) { CloudPanel(store: store) }
+            .onChange(of: store.value.behavior) { _, next in
+                if draft == original || showVersions { draft = next; original = next }
             }.task(id: editing) {
                 guard editing else { return }
                 // Let the system keyboard resize the sheet before centering the editor.

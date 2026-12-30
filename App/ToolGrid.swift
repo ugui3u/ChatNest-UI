@@ -63,9 +63,7 @@ struct ToolGrid: View {
                     }
                 }
             }
-            if model.matches.isEmpty {
-                Text("没有匹配的项目").foregroundStyle(.secondary).padding(30)
-            } else {
+            if !model.matches.isEmpty {
                 Text("长按某个项目即可将其置顶到标签栏").font(.system(size: 13)).foregroundStyle(.secondary).padding(.top, 20)
             }
         }
@@ -73,6 +71,11 @@ struct ToolGrid: View {
         .contentMargins(.top, model.insets.top + 62, for: .scrollContent)
         .contentMargins(.bottom, model.barBottom + 55, for: .scrollContent)
         .scrollDismissesKeyboard(.interactively)
+        .overlay {
+            if model.matches.isEmpty {
+                Text("没有匹配的项目").foregroundStyle(.secondary).allowsHitTesting(false)
+            }
+        }
         .accessibilityIdentifier("toolsGrid")
         .sheet(isPresented: $sorting) {
             NavigationStack {

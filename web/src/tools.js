@@ -29,9 +29,15 @@ function toolComposer() {
   });
 }
 function openTool(name) {
-  if (name === "项目") return openPage("projects");
+  if (name === "项目") { spaceFilter=0; return openPage("projects"); }
+  if (selectedModel()?.cloudPreferences && ["资料空间","图像"].includes(name)) {
+    assetCategory = name==="图像" ? 2 : 0;
+    void loadLocalAssets();
+    return openPage("assets");
+  }
   if (name === "自定义") return openPage("custom");
   if (name === "插件") return openPage("plugins");
+  if (name === "图像") return previewImages();
   actions.placeholder(name);
 }
 function toolMenu(n, b) {
@@ -57,26 +63,43 @@ function moveTool(from, to) {
   renderTools();
   renderPage(true);
 }
-function picker(photo) {
+function picker(photo,accept) {
   hideOverlay();
+  const chat = accept ? {} : activeChat();
+  if (live && !selectedModel()?.attachments) return toast("此模型未启用附件");
   const input = document.createElement("input");
   input.type = "file";
   if (photo) input.accept = "image/*";
+  else if (live) input.accept = ".txt,.md,.csv,.json,.log,.html,.xml,.yaml,.yml,.tsv";
   input.onchange = async () => {
     const file = input.files[0];
     if (!file) return;
+    if (live && file.size > 25000000) return toast("请选择 25 MB 以内的文件");
     try {
       if (photo) {
         const bitmap = await createImageBitmap(file);
         const canvas = document.createElement("canvas"),
-          scale = Math.min(640 / Math.max(bitmap.width, bitmap.height), 1);
+          scale = Math.min((live ? 1800 : 640) / Math.max(bitmap.width, bitmap.height), 1);
         canvas.width = Math.max(1, Math.round(bitmap.width * scale));
         canvas.height = Math.max(1, Math.round(bitmap.height * scale));
         canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
         bitmap.close();
-        kernel.pending = { photo: canvas.toDataURL("image/jpeg", 0.86) };
-      } else kernel.pending = { name: file.name };
-      if (tab === "kernel") {
+        let image;
+        for (const quality of [0.85,0.67,0.45]) {
+          image = canvas.toDataURL("image/jpeg",quality);
+          if (image.length <= 1750000) break;
+        }
+        if (live && image.length > 1750000) return toast("图片过大，请裁剪后再试");
+        chat.pending = { name:"照片.jpg",photo:image };
+      } else if (live) {
+        if (file.size > 400000) return toast("请选择 10 万字符以内的 UTF-8 文本");
+        const text = new TextDecoder("utf-8",{fatal:true}).decode(await file.arrayBuffer());
+        if (!text.trim() || text.length > 100000 || text.includes("\0") || text.startsWith("%PDF"))
+          return toast("请选择 10 万字符以内的 UTF-8 文本");
+        chat.pending = { name:file.name,text };
+      } else chat.pending = { name: file.name };
+      if (accept) return accept(chat.pending);
+      if (activeChat() === chat) {
         syncComposer();
         $("#editor").focus();
       }
@@ -92,6 +115,7 @@ async function sendKernel(text) {
   c.rows.push({ ...message(true, text), attachment: file });
   c.draft = "";
   c.pending = null;
+  if (live || text === "/search-demo") return streamChat(c);
   c.waiting = true;
   setCompact();
   drawMessages();

@@ -13,6 +13,13 @@ final class EffortPanel: UIControl {
     private let bolt = symbol(ChatIcon.bolt, "快速", "fast")
     var onChange: ((Int) -> Void)?
     var dismiss: (() -> Void)?
+    var haptics = true
+    var adjustable = true {
+        didSet {
+            for view in [track, reset, bolt, shadow] { view.isHidden = !adjustable }
+            title.text = adjustable ? Self.names[level] : "自动"
+        }
+    }
     var level = 2 {
         didSet {
             title.text = Self.names[level]
@@ -70,7 +77,7 @@ final class EffortPanel: UIControl {
         guard n != level else { return }
         level = n
         onChange?(n)
-        UISelectionFeedbackGenerator().selectionChanged()
+        if haptics { UISelectionFeedbackGenerator().selectionChanged() }
         UIView.animate(withDuration: 0.15) { self.layoutIfNeeded() }
     }
     override func layoutSubviews() {

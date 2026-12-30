@@ -2,27 +2,54 @@ import SwiftUI
 import UIKit
 
 struct MarkdownBody: View {
+    var systemSelection = true
     let blocks: [Block]
     let streaming: Bool
-    init(_ text: String, streaming: Bool = false) {
+    var ask: ((String) -> Void)?
+    init(_ text: String, streaming: Bool = false, systemSelection: Bool = true, ask: ((String) -> Void)? = nil) {
+        self.ask = ask
+        self.systemSelection = systemSelection
         blocks = Block.parse(text, streaming: streaming)
         self.streaming = streaming
     }
 
-    private func inline(_ s: String, ink: Color = Color(uiColor: Nest.ink)) -> some View {
+    @ViewBuilder private func inline(_ s: String, ink: UIColor = Nest.ink, size: CGFloat = Nest.body) -> some View {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        let preview = streaming ? Block.streamingInline(s) : s
+        let (preview, cited) = prepared(s)
         let rich = (try? AttributedString(markdown: preview, options: options)) ?? AttributedString(preview)
-        return StreamText(value: rich, streaming: streaming, ink: ink)
+        if cited {
+            CitedText(value: rich, ask: streaming ? nil : ask)
+        } else if let ask, !streaming {
+            CitationLayout(value: rich, loaded: [:], ask: ask, chips: false, fontSize: size,
+                           heading: size != Nest.body, ink: ink)
+        } else {
+            StreamText(value: rich, streaming: streaming, ink: Color(uiColor: ink))
+        }
+    }
+
+    private func prepared(_ s: String) -> (String, Bool) {
+        var preview = streaming ? Block.streamingInline(s) : s
+        if streaming, let start = preview.range(of: "([", options: .backwards),
+            !preview[start.lowerBound...].contains("))")
+        {
+            preview = String(preview[..<start.lowerBound])
+        }
+        let cited = preview.contains("](http") && preview.contains("([")
+        if cited {
+            preview = preview.replacingOccurrences(
+                of: #"\((\[[^\]]+\]\(https?://[^\s]+?\))\)"#, with: "$1", options: .regularExpression)
+        }
+        return (preview, cited)
     }
 
     @ViewBuilder private func render(_ block: Block) -> some View {
         switch block {
         case .paragraph(let s): inline(s)
         case .title(let level, let s):
-            inline(s).font(.system(size: level == 1 ? 25 : level == 2 ? 22 : 19, weight: .semibold))
+            let size: CGFloat = level == 1 ? 25 : level == 2 ? 22 : 19
+            inline(s, size: size).font(.system(size: size, weight: .semibold))
         case .quote(let s):
-            inline(s, ink: Color(uiColor: Nest.muted)).foregroundStyle(Color(uiColor: Nest.muted))
+            inline(s, ink: Nest.muted).foregroundStyle(Color(uiColor: Nest.muted))
                 .padding(.leading, 15)
                 .overlay(alignment: .leading) { Capsule().fill(Color.secondary.opacity(0.32)).frame(width: 4) }
         case .bullet(let marker, let s):
@@ -55,6 +82,9 @@ struct MarkdownBody: View {
     }
 
     var body: some View {
+        if systemSelection { content.textSelection(.enabled) } else { content }
+    }
+    private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(blocks.indices, id: \.self) { i in
                 let tight = i > 0 && blocks[i].listItem && blocks[i - 1].listItem
@@ -67,44 +97,57 @@ struct MarkdownBody: View {
         .font(.system(size: Nest.body))
         .lineSpacing(max(0, Nest.leading - UIFont.systemFont(ofSize: Nest.body).lineHeight))
         .foregroundStyle(Color(uiColor: Nest.ink))
-        .textSelection(.enabled)
+    }
+}
+
+private func messageOption(_ title: String, _ image: UIImage, perform: @escaping () -> Void) -> some View {
+    Button(action: perform) {
+        Label { Text(title) } icon: { Image(uiImage: image).renderingMode(.template) }
     }
 }
 
 private struct Bubble: View {
+    let accent: ChatAccent
     let message: Message
     let width: CGFloat
+    let action: (ReplyAction) -> Void
     var body: some View {
-        HStack(spacing: 0) {
-            Spacer(minLength: 0)
-            VStack(alignment: .leading, spacing: 5) {
-                if let quote = message.quote {
-                    HStack(spacing: 6) {
-                        Image(uiImage: ChatIcon.quote).renderingMode(.template).offset(y: -1)
-                        Text(verbatim: quote).lineLimit(1)
-                    }.padding(.leading, 3)
-                        .font(.system(size: 16, weight: .medium)).frame(
-                            width: min(222, width - 32), alignment: .leading)
+        let shape = RoundedRectangle(cornerRadius: Nest.bubbleRadius)
+        let prompt = message.text.isEmpty ? message.quote ?? "" : message.text
+        VStack(alignment: .trailing, spacing: 8) {
+            if let file = message.attachment {
+                AttachmentChip(item: KernelAttachment(file))
+            }
+            let prefix = message.quote.map {
+                Text(Image(uiImage: ChatIcon.quote.withRenderingMode(.alwaysTemplate))) + Text(verbatim: " “\($0)” ")
+            } ?? Text("")
+            (prefix + Text(verbatim: message.text))
+                .font(.system(size: 17)).lineSpacing(6)
+                .foregroundStyle(Color(uiColor: accent.bubbleInk))
+                .padding(.horizontal, 16)
+                .padding(.vertical, message.quote == nil ? 13.5 : 10)
+                .background(Color(uiColor: accent.bubble), in: shape)
+                .contentShape(.contextMenuPreview, shape)
+                .contentShape(shape)
+                .contextMenu {
+                    Section(ChatPresentation.messageTime(message.sentAt)) {
+                        messageOption("复制", ChatIcon.menuCopy) { UIPasteboard.general.string = prompt }
+                        messageOption("选择文本", ChatIcon.selectText) { action(.selectText(prompt)) }
+                        messageOption("分享提示", ChatIcon.menuShare) { action(.share(prompt)) }
+                    }
                 }
-                Text(verbatim: message.text).font(.system(size: 17)).lineSpacing(6).textSelection(.enabled)
-            }
-            .foregroundStyle(Color(uiColor: Nest.bubbleInk))
-            .padding(.horizontal, 16)
-            .padding(.vertical, 13.5)
-            .background(Color(uiColor: Nest.bubble), in: RoundedRectangle(cornerRadius: Nest.bubbleRadius))
-            .frame(maxWidth: width, alignment: .trailing)
-            .contextMenu {
-                Button("复制", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text }
-            }
+                .frame(maxWidth: width, alignment: .trailing)
         }
+        .frame(maxWidth: .infinity, alignment: .trailing)
     }
 }
 
-enum ReplyAction { case quote(String), speak(String), share(String), retry }
+enum ReplyAction { case quote(String), selectText(String), speak(String), share(String), retry(UUID?, Bool), branch(UUID), parent(UUID) }
 
 private struct ReplyTools: View {
-    let text: String
-    let latest: Bool
+    let message: Message
+    let inherited: Bool
+    var text: String { message.text }
     let action: (ReplyAction) -> Void
     @State private var copied = false
     @State private var rating = 0
@@ -122,6 +165,7 @@ private struct ReplyTools: View {
             } label: {
                 icon(copied ? ChatIcon.copied : ChatIcon.copy)
             }.accessibilityLabel("复制")
+            if !inherited {
             Menu {
                 Button("有帮助", systemImage: "hand.thumbsup") { rating = 1 }
                 Button("没有帮助", systemImage: "hand.thumbsdown") { rating = -1 }
@@ -143,9 +187,15 @@ private struct ReplyTools: View {
             } label: {
                 icon(ChatIcon.share)
             }.accessibilityLabel("分享")
+            }
             Menu {
-                Button("引用", systemImage: "text.quote") { action(.quote(text)) }
-                if latest { Button("重新生成", systemImage: "arrow.clockwise") { action(.retry) } }
+                Section(ChatPresentation.messageTime(message.sentAt)) {
+                    Button("在新聊天中创建分支对话", systemImage: "shuffle") { action(.branch(message.id)) }
+                }
+                Section(message.modelID.map { "已使用 " + ChatPresentation.modelTitle($0) } ?? "") {
+                    messageOption("重试", UIImage(resource: .sdkArrowRotateCw)) { action(.retry(message.id, false)) }
+                    Button("搜索网页", systemImage: "globe") { action(.retry(message.id, true)) }
+                }
             } label: {
                 icon(ChatIcon.ellipsis, size: 18)
             }.accessibilityLabel("更多操作")
@@ -156,62 +206,129 @@ private struct ReplyTools: View {
 }
 
 struct Transcript: View {
+    var accent: ChatAccent = .black
     var messages: [Message] = []
+    var branch: Branch?
+    var parentTitle: String?
+    var pageStart = 0
+    var previousSentAt: Date?
     var phase: ChatStore.Phase = .idle
+    var progress = "正在思考"
+    var pending: SearchRecord?
+    var resize: () -> Void = {}
+    var heightChanged: (CGFloat) -> Void = { _ in }
+    var failure: String?
     var width: CGFloat = 402
+    var earlier: (() -> Void)?
+    var later: (() -> Void)?
     var action: (ReplyAction) -> Void = { _ in }
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
-            ForEach(messages) { m in
-                let last = m.id == messages.last?.id
+            if let earlier {
+                Button("查看更早消息", action: earlier)
+                    .disabled(phase == .waiting || phase == .writing)
+                    .frame(maxWidth: .infinity)
+            }
+            ForEach(Array(messages.enumerated()), id: \.element.id) { offset, m in
+                let position = offset + pageStart + 1
+                let last = later == nil && m.id == messages.last?.id
                 if m.author == .user {
-                    Bubble(message: m, width: max(120, width * 0.75))
+                    let previous = offset == 0 ? previousSentAt : messages[offset - 1].sentAt
+                    if ChatPresentation.showsTimeDivider(m, after: previous) {
+                        Text(verbatim: ChatPresentation.messageTime(m.sentAt))
+                            .font(.system(size: 13)).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                            .accessibilityIdentifier("timeDivider")
+                    }
+                    Bubble(accent: accent, message: m, width: max(120, width * 0.75), action: action)
                 } else {
                     VStack(alignment: .leading, spacing: 6) {
-                        MarkdownBody(m.text, streaming: last && phase == .writing).padding(.top, 10)
+                        if let activity = m.activity {
+                            SearchActivityView(record: activity, resize: resize).padding(.top, 6)
+                            if activity.imagePreview == true {
+                                ImageLoadingCard().padding(.top, 6)
+                            }
+                        }
+                        if let photo = m.attachment?.photo {
+                            GeneratedImageCard(photo: photo).padding(.top, 6)
+                        }
+                        MarkdownBody(m.text, streaming: last && phase == .writing, systemSelection: false) {
+                            action(.quote($0))
+                        }
+                        .padding(.top, m.activity?.imagePreview == true ? -6 : 10)
+                        .accessibilityAction(named: "选择文本") { action(.selectText(ReplyExcerpt.plain(m.text))) }
                         if !last || phase == .idle {
-                            ReplyTools(text: m.text, latest: last, action: action)
+                            ReplyTools(message: m, inherited: position <= (branch?.count ?? 0), action: action)
+                                .disabled(phase == .waiting || phase == .writing)
                         }
                     }
                 }
+                if let branch, position == branch.count {
+                    HStack(spacing: 12) {
+                        Rectangle().frame(height: 0.5).opacity(0.35)
+                        Button { action(.parent(branch.parent)) } label: {
+                            (Text("分支自 ") + Text(verbatim: parentTitle ?? branch.title).underline(parentTitle != nil))
+                                .lineLimit(1)
+                        }
+                        .accessibilityIdentifier("branchSource")
+                        .disabled(parentTitle == nil || phase == .waiting || phase == .writing)
+                        .layoutPriority(1)
+                        Rectangle().frame(height: 0.5).opacity(0.35)
+                    }
+                    .font(.system(size: 14)).foregroundStyle(.secondary).buttonStyle(.plain)
+                }
             }
             if phase == .waiting {
-                ThinkingLabel().padding(.top, 8)
+                if let pending {
+                    VStack(alignment: .leading, spacing: 12) {
+                        SearchActivityView(record: pending, resize: resize)
+                        if pending.imagePreview == true || pending.generatingImage == true {
+                            ImageDotField(demo: pending.imagePreview == true)
+                        }
+                    }.padding(.top, 8)
+                } else {
+                    ThinkingLabel(label: progress).padding(.top, 8)
+                }
             }
-            if phase == .failed {
-                Button("暂时无法回复，点按重试") { action(.retry) }
+            if let later {
+                Button("查看较新消息", action: later).frame(maxWidth: .infinity)
+            } else if phase == .failed {
+                Button(failure.map { $0 + " 点按重试" } ?? "暂时无法回复，点按重试") { action(.retry(nil, false)) }
                     .accessibilityIdentifier("retry")
             }
         }
         .padding(.horizontal, Nest.margin)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) {
+            $0.size.height
+        } action: {
+            heightChanged($0)
+        }
     }
 }
 
 struct Greeting: View {
-    var focused = false
-    var start: () -> Void = {}
+    @ObservedObject var preferences: PreferenceStore
+
     var body: some View {
-        VStack(spacing: 9) {
-            Text("你好，今天过得怎么样？").font(.system(size: 17, weight: .semibold))
-            Text("有什么让你感兴趣？").foregroundStyle(.secondary)
-            if !focused {
-                Button(action: start) {
-                    HStack(spacing: 12) {
-                        Image(systemName: "sparkle.magnifyingglass").font(.title2).foregroundStyle(
-                            Color(uiColor: Nest.accent))
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("今晚能看到哪些星星？").fontWeight(.medium)
-                            Text("从一份简单的观星清单开始").foregroundStyle(.secondary)
-                        }.font(.system(size: 14))
-                        Spacer()
-                    }
-                    .padding(16).background(Color(uiColor: Nest.nav), in: RoundedRectangle(cornerRadius: 30))
-                }.buttonStyle(.plain).padding(.top, 14).padding(.horizontal, 28)
+        TimelineView(.periodic(from: .now, by: 60)) { tick in
+            let hour = Calendar.current.component(.hour, from: tick.date)
+            let period = hour < 5 ? "晚上好" : hour < 12 ? "早上好" : hour < 18 ? "下午好" : "晚上好"
+            let name = preferences.value.nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+            VStack(spacing: 6) {
+                Text(verbatim: period + (name.isEmpty ? "" : "，" + name) + " ✌️")
+                    .foregroundStyle(Color(uiColor: Nest.pair(0x111111, 0xffffff)))
+                    .lineLimit(1).minimumScaleFactor(0.7)
+                    .accessibilityIdentifier("greeting")
+                Text("你想先做哪件事？")
+                    .foregroundStyle(Color(uiColor: Nest.pair(0x676767, 0xafafaf)))
             }
+            .font(.system(size: 19, weight: .regular))
+            .tracking(0.3)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 24)
+            .frame(maxWidth: .infinity)
         }
-        .foregroundStyle(Color(uiColor: Nest.ink))
-        .frame(maxWidth: .infinity)
     }
 }

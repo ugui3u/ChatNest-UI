@@ -1,6 +1,6 @@
 // Only cache this app's static files. No messages, attachments or searches.
 const prefix = "ChatNest-Web:" + self.registration.scope + ":";
-const version = prefix + "1";
+const version = prefix + "15";
 const files = [
   "./",
   "./index.html",
@@ -13,10 +13,16 @@ const files = [
   "./src/icons.js",
   "./src/examples.js",
   "./src/base.js",
+  "./src/search.js",
+  "./src/SiteIcons.json",
+  "./src/harness.js",
+  "./src/image-preview.css",
+  "./src/image-preview.js",
   "./src/chat.js",
   "./src/history.js",
   "./src/tools.js",
   "./src/settings.js",
+  "./src/projects.js",
   "./src/main.js",
 ].map((path) => new URL(path, self.registration.scope).href);
 self.addEventListener("install", (e) => e.waitUntil(caches.open(version).then((c) => c.addAll(files))));

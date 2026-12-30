@@ -20,16 +20,16 @@ struct MemorySettings: View {
                     Toggle("启用记忆", isOn: $store.value.enabled).padding(.horizontal, 20).frame(height: 54)
                         .accessibilityIdentifier("memorySwitch")
                 }
-                caption("开启后可在本机查看和管理保存的记忆，关闭不会删除已有条目。")
-                if store.value.enabled {
+                caption(store.hasSavedMemories ? "此开关只控制本机笔记的检索。主聊天会按需检索小窝中已导入的记忆，不受此开关影响。" : store.live ? "开启后，普通记忆会随请求发给模型服务检索。健康条目不参与检索。" : "开启后可在本机查看和管理保存的记忆，关闭不会删除已有条目。")
+                if store.value.enabled || store.hasSavedMemories {
                     PreferencePanel { SettingLine(title: "保存的记忆", divider: false, action: saved) }.padding(.top, 28)
-                    caption("记忆只保存在本机，不会发送给模型或第三方服务。")
+                    caption(store.hasSavedMemories ? "在这里查看小窝保存的长期记忆和本机笔记。" : store.live ? "开启后，最近保存的 100 条非健康记忆可供服务检索，相关条目会传给模型。关闭不会移除已写入对话的信息。" : "演示记忆仅在本机使用。")
                 }
             }
-        }.alert("本地记忆", isPresented: $info) {
+        }.alert(store.hasSavedMemories ? "记忆" : "本地记忆", isPresented: $info) {
             Button("好", role: .cancel) {}
         } message: {
-            Text("这里的示例与手动添加的条目独立于线上账号。自动管理开启时，重复的新条目只保留一份。")
+            Text(store.hasSavedMemories ? "小窝的核心和长期资料会在打开列表时刷新。本机笔记可单独编辑和删除。" : "这里的示例与手动添加的条目独立于线上账号。自动管理开启时，重复的新条目只保留一份。")
         }
     }
 }
@@ -37,6 +37,15 @@ struct MemorySettings: View {
 struct SavedNotes: View {
     @ObservedObject var store: PreferenceStore
     @State private var loading = true
+    @State private var remote: [String] = []
+    @State private var failed = false
+    @State private var attempt = 0
+    private var filteredRemote: [String] {
+        guard !healthOnly else { return [] }
+        let local = Set(store.value.notes.map(\.text))
+        let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return remote.filter { !local.contains($0) && (term.isEmpty || $0.localizedCaseInsensitiveContains(term)) }
+    }
     @State private var search = ""
     @State private var healthOnly = false
     @State private var edit: SavedNote?
@@ -60,7 +69,7 @@ struct SavedNotes: View {
                 Button(role: .destructive) {
                     confirm = true
                 } label: {
-                    Label("全部删除", image: .sdkTrashRemove)
+                    Label(store.hasSavedMemories ? "删除全部本机笔记" : "全部删除", image: .sdkTrashRemove)
                 }
                 .disabled(store.value.notes.isEmpty)
                 Button {
@@ -76,13 +85,21 @@ struct SavedNotes: View {
             }.menuOrder(.fixed).accessibilityLabel("记忆选项").accessibilityIdentifier("memoryOptions"))
     }
     var body: some View {
-        SettingsPage(title: "保存的记忆", subtitle: "旧版", bottom: 86, trailing: menu) {
+        SettingsPage(title: "保存的记忆", subtitle: store.hasSavedMemories ? "" : store.live ? "本机" : "旧版", bottom: 86, trailing: menu) {
             VStack(spacing: 24) {
+                if store.hasSavedMemories {
+                    if failed {
+                        Button("暂时无法读取小窝记忆，点此重试") { attempt += 1 }.foregroundStyle(.blue)
+                    } else if !loading {
+                        Text("小窝 · \(remote.count) 条长期记忆").font(.footnote).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20)
+                    }
+                } else {
                 VStack(alignment: .leading, spacing: 12) {
                     Button {
                         info = true
                     } label: {
-                        (Text("这是旧版记忆的本地预览。你可以搜索、筛选或编辑条目。点右上角的菜单，还可以添加记忆或管理现有的记录。").foregroundColor(
+                        (Text("你可以搜索、筛选或编辑本机条目。点右上角的菜单，还可以添加记忆或管理现有的记录。").foregroundColor(
                             Color(uiColor: Nest.muted))
                             + Text(" 了解更多").foregroundColor(.blue))
                             .font(.system(size: 14)).lineSpacing(2).multilineTextAlignment(.leading)
@@ -96,6 +113,7 @@ struct SavedNotes: View {
                     }
                 }.padding(16).background(Color(uiColor: Nest.bar), in: RoundedRectangle(cornerRadius: 24)).padding(
                     .horizontal, 20)
+                }
                 PreferencePanel {
                     if loading {
                         ForEach(0..<10, id: \.self) { _ in
@@ -103,11 +121,21 @@ struct SavedNotes: View {
                                 .horizontal, 20)
                             Divider().padding(.leading, 20)
                         }
-                    } else if visible.isEmpty {
+                    } else if failed && visible.isEmpty {
+                        Text("本机暂无笔记").foregroundStyle(.secondary).padding()
+                    } else if visible.isEmpty && filteredRemote.isEmpty {
                         Text("没有匹配的记忆").foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.top, 30)
                         Button("添加记忆") { edit = SavedNote(text: "", health: healthOnly) }.foregroundStyle(.blue)
                             .padding(20)
                     } else {
+                        ForEach(filteredRemote, id: \.self) { text in
+                            Text(verbatim: text).lineSpacing(4.5).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(20)
+                            Divider().padding(.leading, 20)
+                        }
+                        if store.hasSavedMemories && !visible.isEmpty {
+                            Text("本机笔记").font(.footnote).foregroundStyle(.secondary).padding(.top, 12)
+                        }
                         ForEach(visible) { note in
                             Button {
                                 edit = note
@@ -123,8 +151,14 @@ struct SavedNotes: View {
             }
         }
         .overlay(alignment: .bottom) { BottomSearch(placeholder: "搜索记忆", query: $search) }
-        .task {
-            try? await Task.sleep(for: .milliseconds(320)); loading = false
+        .task(id: attempt) {
+            loading = true
+            failed = false
+            if store.hasSavedMemories, let connection = store.cloud {
+                do { remote = try await connection.savedNotes() }
+                catch { failed = true }
+            } else { try? await Task.sleep(for: .milliseconds(320)) }
+            loading = false
         }
         .sheet(item: $edit) { note in NoteEditor(store: store, note: note) }
         .alert("删除全部本地记忆？", isPresented: $confirm) {
@@ -151,6 +185,7 @@ private struct NoteEditor: View {
         NavigationStack {
             Form {
                 TextEditor(text: $note.text).frame(minHeight: 150).accessibilityIdentifier("noteText")
+                if store.live && note.text.utf16.count > 4000 { Text("记忆内容最多 4000 个字符。").foregroundStyle(.red) }
                 Toggle("健康", isOn: $note.health).accessibilityIdentifier("healthNote")
                 if existing { Button("删除这条记忆", role: .destructive) { confirm = true } }
             }.navigationTitle(existing ? "编辑记忆" : "添加记忆").navigationBarTitleDisplayMode(.inline)
@@ -160,7 +195,9 @@ private struct NoteEditor: View {
                         Button("保存") {
                             store.value.save(note); dismiss()
                         }
-                        .disabled(note.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(
+                            note.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                || (store.live && note.text.utf16.count > 4000))
                     }
                 }
                 .alert("删除这条记忆？", isPresented: $confirm) {

@@ -1,0 +1,64 @@
+.imageField {
+  position: relative;
+  width: min(300px,100%);
+  aspect-ratio: 3/4;
+  align-self: flex-start;
+  margin-top: -20px;
+  flex: none;
+}
+.imageField canvas { display:block; width:100%; height:100%; }
+.imageField span {
+  position:absolute; right:20px; bottom:20px;
+  display:grid; place-items:center;
+  width:58px; height:36px; border-radius:20px;
+  background:color-mix(in srgb,var(--bar) 90%,transparent);
+  color:var(--inactive); font-size:15px; font-weight:500;
+  font-variant-numeric:tabular-nums;
+  box-shadow:0 5px 26px #0002;
+  backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px);
+}
+.imageSkeleton {
+  position:relative; overflow:hidden; border-radius:16px;
+  width:min(320px,100%); aspect-ratio:4/5; background:#ededf0;
+}
+[data-theme=dark] .imageSkeleton { background:#222225; }
+.imageSkeleton::before {
+  content:""; position:absolute; inset:-60%;
+  background:linear-gradient(145deg,transparent 39%,#ffffff38 50%,transparent 61%);
+  animation: imageSweep 2.4s linear infinite;
+}
+[data-theme=dark] .imageSkeleton::before { opacity:.3; }
+@keyframes imageSweep { from { transform:translateY(-70%); } to { transform:translateY(70%); } }
+.answer .imageSkeleton + * { margin-top:0; }
+#overlay.imageOverlay { padding:0; background:#0002; }
+.imageViewer {
+  position:absolute; inset:0; overflow:hidden; touch-action:none;
+  background:black; color:white; display:flex; flex-direction:column; justify-content:space-between;
+}
+.imageViewer header, .imageViewer footer { display:flex; align-items:center; gap:8px; padding-inline:14px; }
+.imageViewer header { padding-top:calc(var(--safe) + 10px); }
+.imageViewer header button, .imageViewer footer i {
+  width:44px; height:44px; background:#ffffff18; border-radius:50%;
+  box-shadow:inset 0 0 0 1px #ffffff15;
+}
+.imageViewer header button:first-child { margin-right:auto; }
+.imageViewer header button:last-child { width:66px; color:#111; background:white; border-radius:24px; font-weight:500; }
+.imageViewer footer {
+  background:linear-gradient(transparent,#ffffff16); gap:0;
+  padding-bottom:calc(var(--bottom) + 12px);
+}
+.imageViewer footer button { flex:1; flex-direction:column; font-size:12px; gap:7px; }
+.imageViewer footer i { width:52px; height:52px; display:grid; place-items:center; }
+.imageViewer footer svg { width:var(--size); height:var(--size); stroke-width:1.7; }
+.imageSpinner {
+  position:absolute; top:50%; left:50%; margin:-10px;
+  width:20px; height:20px; border-radius:50%;
+  background:conic-gradient(#ffffff20,white);
+  mask:radial-gradient(transparent 23%,black 26%) intersect,repeating-conic-gradient(black 0 14deg,transparent 15deg 45deg);
+  animation:imageSpin .85s steps(8) infinite;
+}
+@keyframes imageSpin { to { transform:rotate(360deg); } }
+#app:has(.imageOverlay) #status { visibility: hidden; }
+.generatedCard { display:block; width:fit-content; max-width:min(320px,100%); border-radius:16px; overflow:hidden; }
+.generatedCard img { display:block; width:auto; max-width:100%; max-height:480px; }
+.generatedViewer img { width:100%; min-height:0; flex:1; object-fit:contain; padding-bottom:calc(var(--safe) + 10px); }

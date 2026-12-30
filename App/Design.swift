@@ -26,16 +26,65 @@ enum Nest {
     static let ink = pair(0x111111, 0xf5f5f5)
     static let icon = pair(0x0d0d0d, 0xffffff)
     static let muted = pair(0x5d5d5d, 0xaaaaaa)
-    static let bubble = pair(0xecf7ff, 0x003956)
-    static let bubbleInk = pair(0x265b83, 0xd5eeff)
+    static let attachmentInk = pair(0x265b83, 0xd5eeff)
     static let accent = pair(0x49a2f7, 0x039cff)
     static let bar = pair(0xfdfdfd, 0x131313)
     static let expanded = pair(0xfdfdfd, 0x282828)
     static let placeholder = pair(0x8d8d8d, 0x737373)
     static let tabIcon = pair(0x7f7e7f, 0x888888)
     static let typing = pair(0xfdfdfd, 0x111111)
-    static let selected = pair(0xe8e8e8, 0x4e4e4e)
+    static let selected = pair(0xe8e8e8, 0x494949)
     static let nav = pair(0xf9f9f9, 0x181818)
+}
+
+/// The chat palette is local to this device and independent of the interface style.
+struct ChatAccent: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let swatch: UIColor
+    let bubble: UIColor
+    let bubbleInk: UIColor
+    let send: UIColor
+    let create: UIColor
+    let buttonInk: UIColor
+
+    static let black = ChatAccent(
+        id: "black", name: "黑色", swatch: Nest.pair(0x0d0d0d, 0xf2f2f2),
+        bubble: Nest.pair(0xf2f2f2, 0x414141), bubbleInk: Nest.pair(0x0d0d0d, 0xffffff),
+        send: Nest.pair(0x000000, 0xffffff), create: Nest.pair(0x191919, 0xf2f2f2),
+        buttonInk: Nest.pair(0xffffff, 0x0d0d0d))
+
+    private static func color(
+        _ id: String, _ name: String, _ rgb: Int, _ light: Int, _ dark: Int, darkIcon: Bool = false
+    ) -> ChatAccent {
+        // The picker samples are sRGB. The bubbles use lighter and darker tints for legibility.
+        let fill = UIColor(red: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+                           blue: CGFloat(rgb & 255) / 255, alpha: 1)
+        return ChatAccent(id: id, name: name, swatch: fill, bubble: Nest.pair(light, dark),
+                          bubbleInk: Nest.ink, send: fill, create: fill,
+                          buttonInk: darkIcon ? UIColor(white: 0.05, alpha: 1) : .white)
+    }
+
+    static let choices: [ChatAccent] = [
+        color("blue", "蓝色", 0x2a7ffd, 0xe7f1ff, 0x173b68),
+        color("cyan", "青色", 0x00a5fe, 0xe3f5ff, 0x003956, darkIcon: true),
+        color("green", "绿色", 0x00b42d, 0xe4f7e8, 0x103e26, darkIcon: true),
+        color("lime", "青柠绿", 0xb5d60a, 0xf1f7d6, 0x364514, darkIcon: true),
+        color("yellow", "黄色", 0xffc300, 0xfff4ce, 0x503c09, darkIcon: true),
+        color("orange", "橙色", 0xfe6400, 0xffeddf, 0x592d15, darkIcon: true),
+        color("pink", "粉色", 0xfe17ae, 0xffe8f5, 0x581638, darkIcon: true),
+        color("magenta", "洋红色", 0xe534e6, 0xfce8fc, 0x501c51, darkIcon: true),
+        color("purple", "紫色", 0xa155fd, 0xf2e9ff, 0x38215e),
+        .black,
+    ]
+}
+
+extension View {
+    func chatSendButton(_ accent: ChatAccent) -> some View {
+        foregroundStyle(Color(uiColor: accent.buttonInk)).frame(width: 32, height: 32)
+            .background(Color(uiColor: accent.send), in: Circle())
+            .frame(width: 46, height: 46).contentShape(Rectangle())
+    }
 }
 
 extension UIView {
@@ -104,6 +153,6 @@ enum NavigationInk {
         surface.layer.cornerRadius = Nest.radius
         surface.layer.borderWidth = 0.75
         surface.layer.borderColor = UIColor.white.withAlphaComponent(0.12).cgColor
-        surface.contentView.backgroundColor = Nest.pair(0xfdfdfd, 0x272727).withAlphaComponent(0.83)
+        surface.contentView.backgroundColor = Nest.pair(0xfdfdfd, 0x181818).withAlphaComponent(0.94)
     }
 }
