@@ -1,15 +1,22 @@
 import UIKit
+import SwiftUI
 import AVFoundation
 
 extension ChatController {
     func installControls() {
-        NavigationInk.glass(leftGlass)
-        NavigationInk.glass(right)
         leftGlass.isUserInteractionEnabled = false
         right.contentView.addSubview(voice)
         right.contentView.addSubview(more)
-        jump.backgroundColor = Nest.bar
-        jump.floating(18, strength: 0.17)
+        if #available(iOS 26.0, *) {
+            var config = UIButton.Configuration.glass()
+            config.image = ChatIcon.jump
+            config.contentInsets = .zero
+            config.baseForegroundColor = Nest.icon
+            jump.configuration = config
+        } else {
+            jump.backgroundColor = Nest.bar
+            jump.floating(18, strength: 0.17)
+        }
         jump.addAction(UIAction { [weak self] _ in self?.scrollToEnd() }, for: .touchUpInside)
         left.addAction(
             UIAction { [weak self] _ in
@@ -97,7 +104,12 @@ extension ChatController {
             }
             self.history.show(false)
         }
-        composer.model.addAction(UIAction { [weak self] _ in self?.toggleEffort(true) }, for: .touchUpInside)
+        composer.model.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            if self.effort.levels.isEmpty { self.openModelPicker() }
+            else { self.toggleEffort(true) }
+        }, for: .touchUpInside)
+        effort.models.addAction(UIAction { [weak self] _ in self?.openModelPicker() }, for: .touchUpInside)
         effort.dismiss = { [weak self] in self?.toggleEffort(false) }
         effort.onChange = { [weak self] level in
             self?.store.effort = level
@@ -125,42 +137,91 @@ extension ChatController {
     }
 
     private func updateModelTitle() {
-        let title = NSMutableAttributedString(string: " " + ChatPresentation.modelTitle(store.model), attributes: [.foregroundColor: Nest.icon])
-        title.append(
-            NSAttributedString(
-                string: " " + (adjustable ? EffortPanel.names[store.effort] : "自动"),
-                attributes: [.foregroundColor: UIColor.secondaryLabel]))
-        composer.model.setAttributedTitle(title, for: .normal)
+        let title = NSMutableAttributedString(string: ChatPresentation.modelTitle(store.model),
+                                              attributes: [.foregroundColor: Nest.icon])
+        title.append(NSAttributedString(string: " " + effort.levelTitle, attributes: [.foregroundColor: UIColor.secondaryLabel]))
+        let compact = NSMutableAttributedString(string: effort.isFast ? " " : "")
+        compact.append(title)
+        title.append(NSAttributedString(string: " "))
+        // Avoid cross-fading the entire model name at every stop during a drag.
+        UIView.performWithoutAnimation {
+            composer.model.setImage(effort.isFast ? ChatIcon.boltSmall : nil, for: .normal)
+            composer.model.setAttributedTitle(compact, for: .normal)
+            effort.models.setAttributedTitle(title, for: .normal)
+            composer.model.layoutIfNeeded()
+            effort.models.layoutIfNeeded()
+        }
     }
-    private var adjustable: Bool {
-        workspace.connection?.models.first { $0.id == store.model }?.adjustable ?? true
+    var modelChoices: [HarnessModel] {
+        workspace.connection?.models ?? ["6.3 Astra", "GPT-5.5", "GPT-5.4 mini", "gpt-5.1", "gpt-4o"].map {
+            HarnessModel(id: $0, search: false, adjustable: $0 != "gpt-4o")
+        }
     }
+    var usesDefaultModel: Bool {
+        followsDefaultModel ?? (store.model == modelChoices.first?.id)
+    }
+
     func updateModel() {
+        let adjustable = modelChoices.first { $0.id == store.model }?.adjustable == true
+        let levels = store.model == "gpt-5.1" ? Array(EffortPanel.standardLevels.prefix(3)) : EffortPanel.standardLevels
+        effort.configure(levels: adjustable ? levels : [], selection: store.effort)
         updateModelTitle()
-        effort.models.setTitle(ChatPresentation.modelTitle(store.model), for: .normal)
-        effort.level = store.effort
-        effort.adjustable = adjustable
-        let menu = UIMenu(
-            children: (workspace.connection?.models.map(\.id) ?? ["6.3 Astra", "GPT-5.5", "GPT-5.4 mini"]).map { name in
-                UIAction(title: ChatPresentation.modelTitle(name), state: store.model == name ? .on : .off) { [weak self] _ in
-                    self?.store.model = name
-                    self?.saveSession()
-                    self?.updateModel()
-                }
-            })
-        effort.models.menu = menu
-        composer.model.menu = adjustable ? nil : menu
-        composer.model.showsMenuAsPrimaryAction = !adjustable
+        if !adjustable && !effort.isHidden { toggleEffort(false) }
     }
-    private func toggleEffort(_ visible: Bool) {
-        if visible && !adjustable { return }
-        if visible { effort.isHidden = false; effort.alpha = 0 }
+
+    func selectModel(_ id: String?) {
+        let choices = modelChoices
+        guard let target = id ?? choices.first?.id, choices.contains(where: { $0.id == target }) else { return }
+        followsDefaultModel = id == nil
+        store.model = target
+        updateModel()
+        saveSession()
+    }
+
+    private func openModelPicker() {
+        guard !openingModelPicker, presentedViewController == nil else { return }
+        openingModelPicker = true
+        let editing = composer.editor.isFirstResponder
+        let chat = store.selected
+        let show = { [weak self] in
+            guard let self else { return }
+            self.openingModelPicker = false
+            guard self.store.selected == chat, self.view.window != nil, self.presentedViewController == nil else { return }
+            let sheet = ModelPickerController(options: self.modelChoices,
+                                              selection: self.usesDefaultModel ? nil : self.store.model)
+            sheet.onFinish = { [weak self] confirmed, id in
+                guard let self, self.store.selected == chat else { return }
+                if confirmed { self.selectModel(id) }
+                if editing && self.view.window != nil && self.presentedViewController == nil {
+                    self.composer.focus()
+                }
+            }
+            self.composer.suspendEditingForModelSheet()
+            self.present(sheet, animated: true)
+        }
+        if effort.isHidden { show() } else { toggleEffort(false, completion: show) }
+    }
+
+    private func toggleEffort(_ visible: Bool, completion: (() -> Void)? = nil) {
+        if visible {
+            guard !effort.levels.isEmpty, !openingModelPicker else { return }
+            effort.isHidden = false
+            view.layoutIfNeeded()
+            effort.setExpanded(false, from: composer.model)
+            updateTabVisibility()
+        }
         UIView.animate(
-            withDuration: 0.22,
+            withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : (visible ? 0.25 : 0.17),
+            delay: 0, options: [.curveEaseOut, .beginFromCurrentState],
             animations: {
-                self.effort.alpha = visible ? 1 : 0
-                self.composer.alpha = visible ? 0 : 1
-            }, completion: { _ in self.effort.isHidden = !visible })
+                self.effort.setExpanded(visible, from: self.composer.model)
+                self.composer.alpha = visible ? 0.30 : 1
+                self.jump.alpha = visible ? 0 : 1
+            }, completion: { _ in
+                self.effort.isHidden = self.effort.alpha == 0
+                self.updateTabVisibility()
+                completion?()
+            })
     }
     func placeholder(_ title: String) {
         let alert = UIAlertController(title: title, message: "此功能尚未接入。", preferredStyle: .alert)
@@ -170,6 +231,11 @@ extension ChatController {
     func reply(_ action: ReplyAction) {
         workspace.dictation?.cancel()
         switch action {
+        case .usage(let message):
+            let sheet = UIHostingController(rootView: UsageScreen(model: workspace, reply: message))
+            sheet.sheetPresentationController?.detents = [.medium(), .large()]
+            sheet.sheetPresentationController?.prefersGrabberVisible = true
+            present(sheet, animated: true)
         case .retry(let id, let search): store.retry(at: id, search: search)
         case .branch(let id): store.branch(at: id)
         case .parent(let id): if !store.active { store.select(id) }

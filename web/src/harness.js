@@ -264,7 +264,7 @@ async function* chatEvents(data, task) {
 // Reparse visible Markdown, retaining the age of each reveal batch across DOM updates.
 function paintStream(target, text, trail) {
   const now = performance.now();
-  const html = markdown(text.replace(/\(\[[^\]\n]*(?:\]\([^\n]*?)?$/, match => match.includes("))") ? match : ""));
+  const html = markdown(text.replace(/\(\[[^\]\n]*(?:\]\([^\n]*?)?$/, match => match.includes("))") ? match : ""), true);
   target.innerHTML = html;
   if (reduced.matches) return;
   const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);

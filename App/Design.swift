@@ -32,7 +32,6 @@ enum Nest {
     static let expanded = pair(0xfdfdfd, 0x282828)
     static let placeholder = pair(0x8d8d8d, 0x737373)
     static let tabIcon = pair(0x7f7e7f, 0x888888)
-    static let typing = pair(0xfdfdfd, 0x111111)
     static let selected = pair(0xe8e8e8, 0x494949)
     static let nav = pair(0xf9f9f9, 0x181818)
 }
@@ -123,10 +122,10 @@ final class Fade: UIView {
     private func update() {
         let gradient = layer as! CAGradientLayer
         let color = (top ? Nest.nav : Nest.canvas).resolvedColor(with: traitCollection)
-        gradient.colors = (top ? [1.0, 0.93, 0.0] : [0.0, 0.94, 1.0]).map {
+        gradient.colors = (top ? [0.82, 0.76, 0.48, 0.0] : [0.0, 0.24, 0.78, 1.0]).map {
             color.withAlphaComponent(CGFloat($0)).cgColor
         }
-        gradient.locations = top ? [0, 0.44, 1] : [0, 0.6, 1]
+        gradient.locations = top ? [0, 0.38, 0.69, 1] : [0, 0.25, 0.44, 0.55]
     }
 }
 
@@ -147,12 +146,27 @@ enum NavigationInk {
         }
         return image.withRenderingMode(.alwaysTemplate)
     }
-    static func glass(_ surface: UIVisualEffectView) {
-        surface.isUserInteractionEnabled = true
-        surface.clipsToBounds = true
-        surface.layer.cornerRadius = Nest.radius
-        surface.layer.borderWidth = 0.75
-        surface.layer.borderColor = UIColor.white.withAlphaComponent(0.12).cgColor
-        surface.contentView.backgroundColor = Nest.pair(0xfdfdfd, 0x181818).withAlphaComponent(0.94)
+    static func glass(radius: CGFloat) -> UIVisualEffectView {
+        let surface: UIVisualEffectView
+        if #available(iOS 26.0, *) {
+            surface = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+        } else {
+            surface = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+            surface.clipsToBounds = true
+            surface.contentView.backgroundColor = Nest.bar.withAlphaComponent(0.32)
+            surface.layer.borderWidth = 0.6
+            surface.layer.borderColor = UIColor.white.withAlphaComponent(0.4).cgColor
+        }
+        surface.layer.cornerCurve = .continuous
+        setRadius(radius, on: surface)
+        return surface
+    }
+
+    static func setRadius(_ radius: CGFloat, on surface: UIVisualEffectView) {
+        if #available(iOS 26.0, *) {
+            surface.cornerConfiguration = .uniformCorners(radius: .fixed(radius))
+        } else {
+            surface.layer.cornerRadius = radius
+        }
     }
 }

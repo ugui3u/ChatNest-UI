@@ -73,7 +73,7 @@ app.addEventListener("pointerdown", (e) => {
   if (!overlay.hidden || e.target.closest("input,textarea,select,[data-drag]")) return;
   const x = e.clientX - app.getBoundingClientRect().left;
   const mode = !pages.hidden ? "sheet" : !searchPanel.hidden ? "search" : !drawer.hidden ? "drawer" : "stage";
-  if (mode === "stage" && (e.target.closest("pre,[contenteditable=true]") ||
+  if (mode === "stage" && (e.target.closest("pre,.mdTable,[contenteditable=true]") ||
       (e.pointerType === "mouse" && e.target.closest(".answer")) || !getSelection()?.isCollapsed)) return;
   gesture = { x: e.clientX, y: e.clientY, left: x, mode, at: performance.now(), dir: "", origin: e.target };
 });

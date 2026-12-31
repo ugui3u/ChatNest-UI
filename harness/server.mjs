@@ -2,7 +2,8 @@ import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
 import { pathToFileURL } from "node:url";
-import { timingSafeEqual } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
+import { readUsage } from "./usage.mjs";
 import { Replay, validID } from "./replay.mjs";
 import { run } from "./providers/index.mjs";
 import { preferenceStore, savedMemories } from "./preferences.mjs";
@@ -173,6 +174,14 @@ export function server(env = process.env) {
       }
       receiving--;
       reading = false;
+      if (input?.purpose === "usage" || input?.purpose === "usageCalls" || input?.purpose === "replyUsage") {
+        if (!token || !env.CHATNEST_USAGE_SOCKET) return json(404, {});
+        try {
+          const receipt = input.purpose === "replyUsage" ? input.receipt : undefined;
+          if (input.purpose === "replyUsage" && !validID(receipt)) return json(400, {});
+          return json(200, { rows: await readUsage(env.CHATNEST_USAGE_SOCKET, input.purpose !== "usage", receipt) });
+        } catch { return json(503, {}); }
+      }
       if (input?.purpose === "savedMemories") {
         if (!memories || !models.some(m => m.gatewayMemory)) return json(404,{});
         try {
@@ -247,7 +256,10 @@ export function server(env = process.env) {
       delete input.projectSources;
       // The saved-memory feed is for display only. The gateway handles cross-chat recall.
       preferences?.apply(input);
-      await run(input, model, emit, abort.signal);
+      // One receipt per generation, shared by its tool rounds and preserved by Replay.
+      const receipt = model.gatewayMemory && env.CHATNEST_USAGE_SOCKET && token ? randomUUID() : undefined;
+      if (receipt) emit({ type: "usageReceipt", receipt });
+      await run(input, receipt ? { ...model, receipt } : model, emit, abort.signal);
       emit({ type: "done" });
     } catch (error) {
       emit({

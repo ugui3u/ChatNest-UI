@@ -74,7 +74,10 @@ struct LogicTests {
         let now = try #require(calendar.date(from: DateComponents(year: 2026, month: 1, day: 2, hour: 0, minute: 3)))
         let before = now.addingTimeInterval(-3600)
         #expect(ChatPresentation.messageTime(now, now: now, calendar: calendar) == "今天 00:03")
-        #expect(ChatPresentation.messageTime(before, now: now, calendar: calendar) == "1月1日 23:03")
+        #expect(ChatPresentation.messageTime(before, now: now, calendar: calendar) == "昨天 23:03")
+        let dec31 = try #require(calendar.date(from: DateComponents(year: 2025, month: 12, day: 31, hour: 9, minute: 5)))
+        #expect(ChatPresentation.messageTime(dec31, now: before, calendar: calendar) == "昨天 09:05")
+        #expect(ChatPresentation.messageTime(dec31, now: now, calendar: calendar) == "12月31日 09:05")
         #expect(ChatPresentation.messageTime(nil).isEmpty)
         var prompt = Message(.user, "新消息")
         #expect(!ChatPresentation.showsTimeDivider(prompt, after: before))
@@ -89,7 +92,15 @@ struct LogicTests {
     }
 
     @Test func testPresentation() {
+        #expect(ChatPresentation.replyModelLabel("gpt-5.6-sol") == "已使用 GPT-5.6 Sol")
+        #expect(ChatPresentation.replyModelLabel("6.3 Astra") == "已使用 GPT-6.3 Astra")
+        #expect(ChatPresentation.replyModelLabel("custom") == "已使用 custom")
+        #expect(ChatPresentation.replyModelLabel(nil) == "模型未记录")
         #expect(ChatPresentation.modelTitle("gpt-5.6-sol") == "5.6 Sol")
+        #expect(ChatPresentation.modelTitle("gpt-5.1") == "GPT-5.1")
+        #expect(ChatPresentation.modelTitle("gpt-4o") == "GPT-4o")
+        #expect(ChatPresentation.replyModelLabel("gpt-5.1") == "已使用 GPT-5.1")
+        #expect(ChatPresentation.replyModelLabel("gpt-4o") == "已使用 GPT-4o")
         #expect(ChatPresentation.modelTitle("gpt-6.3-astra") == "6.3 Astra")
         #expect(ChatPresentation.modelTitle("custom-model") == "custom-model")
         for count in [0, 1, 39, 40, 41, 80, 2594] {
@@ -106,6 +117,38 @@ struct LogicTests {
             #expect(end == 0)
         }
     }
+
+    @Test func renderTablesWithoutChangingCodeOrProse() {
+        let md = "开头\r\n| 名称 | 时间 | 数量 |\r\n|:---|:---:|---:|\r\n| 甲\\|乙 | `a|b` | 2 |\r\n| 后续 | 明天 |\r\n结尾"
+        #expect(Block.parse(md) == [
+            .paragraph("开头"),
+            .table(MarkdownTable(columns: [.left, .center, .right],
+                rows: [["名称","时间","数量"],["甲|乙","`a|b`","2"],["后续","明天",""]])),
+            .paragraph("结尾")
+        ])
+        #expect(Block.parse("甲 | 乙\n- | -\n1 | 2").count == 1)
+        #expect(Block.parse("甲 | 乙\n普通文字") == [.paragraph("甲 | 乙\n普通文字")])
+        #expect(Block.parse("```text\n| 甲 | 乙 |\n|--|--|\n\n```") == [.code("text", "| 甲 | 乙 |\n|--|--|\n")])
+        #expect(Block.parse("~~~txt\n# 1\n~~~") == [.code("txt","# 1")])
+        let head = "|甲|乙|\n|:--|--:|\n"
+        #expect(Block.parse(head + "|一", streaming: true) == [
+            .table(MarkdownTable(columns: [.left,.right], rows: [["甲","乙"],["一",""]]))])
+        #expect(Block.parse("|甲|乙|\n|---|:", streaming: true) == [
+            .table(MarkdownTable(columns: [.left,.left], rows: [["甲","乙"]]))])
+        #expect(Block.parse("- [x] 一\n- [ ] 二") == [.bullet("☑","一"),.bullet("☐","二")])
+    }
+
+    @Test func inlineChineseAndImportedComponents() {
+        let original = "这是**“重点”**的例子"
+        #expect(String(Block.inlineText(original).characters) == original)
+        #expect(String(Block.inlineText("**重点**").characters) == "重点")
+        #expect(String(Block.inlineText("`**原样**`和`<br>`").characters) == "**原样**和<br>")
+        #expect(String(Block.inlineText("第一行<br/>第二行").characters) == "第一行\n第二行")
+        #expect(String(Block.inlineText("<WritingBlock id=\"x\">文字</WritingBlock><Cite ref=\"x\"/>").characters) == "文字〔引用〕")
+        let card = "<card>\n<text>活动日程</text>\n</card>"
+        #expect(Block.parse(card) == [.imported("卡片","活动日程",card)])
+    }
+
 
     @Test func testBlocksDuringUnfinishedStream() {
         #expect(

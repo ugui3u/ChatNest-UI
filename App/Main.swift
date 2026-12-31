@@ -57,7 +57,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             root.store.replace(with: [history], model: root.store.model)
             root.store.select(history.id)
         }
-        if testing && fixture == "时间菜单" {
+        if testing && (fixture == "时间菜单" || fixture == "长回复菜单") {
             var rows = [Message(.user, "碳化硅是什么？"),
                         Message(.assistant, """
                             碳化硅是一种由硅和碳组成的化合物，化学式是 SiC。
@@ -69,12 +69,49 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
                             你也许听过它的另一个名字，金刚砂。
                             """),
                         Message(.user, "这不就又有硅又有碳基吗"), Message(.assistant, "对，里面既有硅，也有碳。")]
-            let now = Date()
+            let today = Calendar.current.startOfDay(for: Date())
+            let now = fixture == "长回复菜单" ? today.addingTimeInterval(-60) : today.addingTimeInterval(3600 * 12)
             for (i, seconds) in [-3700.0, -3660, -60, 0].enumerated() {
                 rows[i].sentAt = now.addingTimeInterval(seconds)
             }
-            rows[3].modelID = "GPT-6.3 Astra"
+            rows[3].modelID = "gpt-6.3-astra"
+            if fixture == "长回复菜单" {
+                rows[3].text = Samples.long
+            }
             let history = ThreadRecord(title: fixture, messages: rows)
+            root.store.replace(with: [history], model: root.store.model)
+            root.store.select(history.id)
+        }
+        if testing && fixture == "表格预览" {
+            let text = """
+            **周六上午更合适**，可以多留一小时慢慢逛。
+
+            | 地点 | 建议时段 | 停留时间 |
+            |:--|:--:|--:|
+            | **兰花园** | 09:00–10:30 | 90 分钟 |
+            | 湖畔步道 | 10:30–11:00 | 30 分钟 |
+            | 咖啡馆 | 11:00–11:45 | 45 分钟 |
+
+            这条路线适合慢慢逛，累了就休息。
+
+            > 记得带水和遮阳帽。
+            > 下雨的话可以先去咖啡馆。
+
+            | 日期 | 天气 | 气温 | 风速 | 降雨概率 | 出行建议 |
+            | --- | --- | ---: | ---: | ---: | --- |
+            | 周六 | 多云 | 27°C | 12 km/h | 10% | 适合散步 |
+            | 周日 | 阵雨 | 26°C | 16 km/h | 60% | 带伞 |
+            """
+            let history = ThreadRecord(title: fixture, messages: [Message(.user,"周末去植物园怎么安排？"),Message(.assistant,text)])
+            root.store.replace(with: [history], model: root.store.model)
+            root.store.select(history.id)
+        }
+
+        if testing && fixture == "长文阅读" {
+            let text = (1...18).map { i in
+                "第\(i)晚，沿着河岸往前走。远离路灯，找一片视野开阔的草地，给眼睛一点时间适应夜色。先看清北斗七星的轮廓，再顺着斗口找到北极星。"
+            }.joined(separator: "\n\n")
+            let history = ThreadRecord(title: fixture, messages: [Message(.user, "怎样观星？"), Message(.assistant, text)])
             root.store.replace(with: [history], model: root.store.model)
             root.store.select(history.id)
         }
@@ -95,7 +132,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         window.makeKeyAndVisible()
         if !testing {
             root.showTab(root.workspace.initialTab)
-            if root.workspace.general.start == .codex {
+            if let (card, project) = root.workspace.previousHub {
+                root.openCard(card, initialProject: project)
+            } else if root.workspace.general.start == .codex {
                 root.openCard(.codex)
             }
         }

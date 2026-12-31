@@ -2,7 +2,7 @@ import SwiftUI
 
 enum ToolCard: String, CaseIterable, Identifiable {
     case codex = "Codex", projects = "项目", library = "资料空间", images = "图像", tasks = "定时任务"
-    case plugins = "插件", customize = "自定义", finances = "财务", sites = "站点"
+    case plugins = "插件", customize = "自定义", finances = "财务", sites = "站点", usage = "用量"
     var id: String { rawValue }
 }
 
@@ -27,12 +27,28 @@ final class Workspace: ObservableObject {
     var updateInput: (() -> Void)?
     var initialTab: NestTab {
         switch general.start {
-        case .last: return NestTab(rawValue: defaults?.integer(forKey: "lastTab") ?? 0) ?? .home
+        case .last:
+            let previous = defaults?.integer(forKey: "lastTab") ?? 0
+            // Older builds had a dedicated usage tab.
+            return previous == 4 ? .tools : NestTab(rawValue: previous) ?? .home
         case .kernel: return .kernel
         case .chat, .codex: return .home
         }
     }
     @Published var order: [ToolCard] { didSet { defaults?.set(order.map(\.rawValue), forKey: "cardOrder") } }
+    @Published var sortingTools = false {
+        didSet {
+            if sortingTools { query = "" }
+            refresh?()
+        }
+    }
+    func moveTool(_ card: ToolCard, to index: Int) {
+        guard order.indices.contains(index), let old = order.firstIndex(of: card), index != old else { return }
+        var next = order
+        next.remove(at: old)
+        next.insert(card, at: index)
+        order = next
+    }
     @Published var pinned: ToolCard? { didSet { defaults?.set(pinned?.rawValue, forKey: "pinnedCard"); refresh?() } }
     @Published var name: String { didSet { defaults?.set(name, forKey: "assistantName"); refresh?() } }
     @Published var modern: Bool { didSet { defaults?.set(modern, forKey: "modern"); refresh?() } }
@@ -63,6 +79,31 @@ final class Workspace: ObservableObject {
     var canAttach: () -> Bool = { false }
     var saveChat: (() -> Void)?
     @Published var sessionURL: URL?
+    // Navigation is local to this device and service, separate from portable chat backups.
+    private var locationKey: String? { sessionURL.map { "nest.page." + $0.lastPathComponent } }
+    func rememberThread(_ record: ThreadRecord) {
+        guard let key = locationKey else { return }
+        let id = record.messages.isEmpty || record.archived ? "" : record.id.uuidString
+        if defaults?.string(forKey: key) != id { defaults?.set(id, forKey: key) }
+    }
+    func previousThread(in chats: [ThreadRecord]) -> UUID? {
+        guard general.start == .last, let key = locationKey else { return nil }
+        if let stored = defaults?.string(forKey: key) { return UUID(uuidString: stored) }
+        // Older versions didn't store a selection. Use the latest active conversation once.
+        return chats.filter { !$0.archived && !$0.messages.isEmpty }.max { $0.updatedAt < $1.updatedAt }?.id
+    }
+    func rememberHub(_ card: ToolCard?, project: String? = nil) {
+        guard let key = locationKey else { return }
+        defaults?.set(card?.rawValue, forKey: key + ".hub")
+        defaults?.set(project, forKey: key + ".project")
+    }
+    var previousHub: (ToolCard, String?)? {
+        guard general.start == .last, let key = locationKey,
+              let name = defaults?.string(forKey: key + ".hub"), let card = ToolCard(rawValue: name),
+              [.projects, .library, .images, .usage].contains(card) else { return nil }
+        let project = defaults?.string(forKey: key + ".project")
+        return (card, project.flatMap { preferences.value.projects?[$0] != nil ? $0 : nil })
+    }
     @Published var backupProblem: String?
     @Published var folderBackupEnabled = false
     var savedArchive: SessionArchive?
@@ -155,6 +196,7 @@ extension ChatController {
         extra.view.isHidden = true
         extra.view.backgroundColor = Nest.canvas
         composer.chatAccent = workspace.chatAccent
+        effort.chatAccent = workspace.chatAccent
         workspace.updateInput = { [weak self] in
             guard let self else { return }
             let options = self.workspace.general
@@ -178,6 +220,7 @@ extension ChatController {
             let accent = self.workspace.chatAccent
             if self.composer.chatAccent != accent {
                 self.composer.chatAccent = accent
+                self.effort.chatAccent = accent
                 self.feed.rootView.accent = accent
                 self.history.update(self.store)
             }
@@ -198,7 +241,7 @@ extension ChatController {
         var items: [(UIImage, String, Int)] = [
             (tab == .home ? ChatIcon.home : ChatIcon.homeOutline, "首页", 0),
             (tab == .kernel ? ChatIcon.faceFilled : ChatIcon.face, workspace.name, 1),
-            (tab == .tools ? ChatIcon.moreFilled : ChatIcon.more, "更多", 2),
+            (tab == .tools && !workspace.sortingTools ? ChatIcon.moreFilled : ChatIcon.more, "更多", 2),
         ]
         if let pin = workspace.pinned {
             items.insert((pin.icon, pin.rawValue, 3), at: 2)
@@ -209,7 +252,7 @@ extension ChatController {
             button.frame = CGRect(x: 10, y: 0, width: 66, height: 40)
             button.autoresizingMask = [.flexibleLeftMargin, .flexibleRightMargin]
             slot.bounds.size = CGSize(width: 86, height: 40)
-            if index == tab.rawValue {
+            if index == tab.rawValue && !workspace.sortingTools {
                 button.accessibilityTraits.insert(.selected)
                 button.backgroundColor = Nest.selected
                 button.tintColor = Nest.pair(0x242224, 0xf4f4f4)
@@ -245,13 +288,15 @@ extension ChatController {
     func updateTabVisibility() {
         // A quote or draft keeps the composer expanded after keyboard dismissal.
         // The keyboard layout guide determines when the tab strip is covered.
-        let visible = workspace.modern && !workspace.keyboardUp
-        tabs.alpha = visible ? 1 : 0
-        tabs.isUserInteractionEnabled = visible
+        let visible = workspace.modern && !workspace.keyboardUp && effort.isHidden
+        tabs.alpha = visible ? (workspace.sortingTools ? 0.45 : 1) : 0
+        tabs.isUserInteractionEnabled = visible && !workspace.sortingTools
+        tabs.accessibilityElementsHidden = workspace.sortingTools
     }
 
     func showTab(_ target: NestTab) {
         guard target != workspace.tab else { return }
+        if workspace.sortingTools { workspace.sortingTools = false }
         workspace.dictation?.cancel()
         view.endEditing(true)
         speech.stopSpeaking(at: .immediate)
@@ -295,6 +340,7 @@ extension ChatController {
 
     private func closeProjectHub() {
         guard let host = projectHost else { return }
+        workspace.rememberHub(nil)
         showProjectList(false)
         host.willMove(toParent: nil)
         host.view.removeFromSuperview()
@@ -318,6 +364,7 @@ extension ChatController {
         guard let host = projectHost, !inProjectChat else { return }
         view.endEditing(true)
         showTab(.home)
+        workspace.rememberHub(nil)
         chatReturn = chatPan.events.sink { [weak self] event in
             guard let self, !self.returningToProject else { return }
             switch event {
@@ -377,6 +424,7 @@ extension ChatController {
             self.setProjectSlide(self.view.bounds.width)
         } completion: { [weak self] _ in
             guard let self else { return }
+            self.workspace.rememberHub(host.rootView.initial, project: self.store.current.projectKey)
             self.showProjectList(true)
             self.finishProjectChat()
             self.showTab(host.rootView.origin)
@@ -402,9 +450,17 @@ extension ChatController {
     }
 
     func openCard(_ card: ToolCard, initialProject:String? = nil) {
+        if card == .usage {
+            view.endEditing(true)
+            let sheet = UIHostingController(rootView: UsageScreen(model: workspace))
+            sheet.modalPresentationStyle = .pageSheet
+            present(sheet, animated: true)
+            return
+        }
         let testingProjects = testingLayout && ["projects","projectUI"].contains(ProcessInfo.processInfo.environment["NEST_FIXTURE"] ?? "")
         if (workspace.preferences.cloud != nil || testingProjects) && [.projects,.library,.images].contains(card) {
             guard projectHost == nil else { return }
+            workspace.rememberHub(card, project: initialProject)
             let hub = ProjectHub(origin: workspace.tab, accent: workspace.chatAccent, prefs: workspace.preferences, chats: store, open: {
                 [weak self] thread, project, text, file in
                 guard let self else { return }
@@ -417,7 +473,10 @@ extension ChatController {
                     self.composer.file = file
                     self.composer.focus()
                 }
-            }, initial: card, initialProject: initialProject, sessionFile: workspace.sessionURL, close: { [weak self] in
+            }, initial: card, initialProject: initialProject, sessionFile: workspace.sessionURL, changedProject: { [weak self] project in
+                guard let self, !self.inProjectChat else { return }
+                self.workspace.rememberHub(card, project: project)
+            }, close: { [weak self] in
                 self?.closeProjectHub()
             }, navigate: { [weak self] tab in
                 self?.closeProjectHub()

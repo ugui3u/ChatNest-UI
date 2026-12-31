@@ -26,7 +26,19 @@ struct CitedText: View {
     }
 }
 
+private enum ReplyUsageAction: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var showReplyUsage: (() -> Void)? {
+        get { self[ReplyUsageAction.self] }
+        set { self[ReplyUsageAction.self] = newValue }
+    }
+}
+
 struct CitationLayout: UIViewRepresentable {
+    @Environment(\.showReplyUsage) private var showUsage
     let value: AttributedString
     @Environment(\.colorScheme) private var scheme
     let loaded: [String: UIImage]
@@ -36,11 +48,15 @@ struct CitationLayout: UIViewRepresentable {
     var fontSize = Nest.body
     var heading = false
     var ink = Nest.ink
+    var alignment: NSTextAlignment = .natural
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var ask: ((String) -> Void)?
+        var usage: (() -> Void)?
         var rendered: AttributedString?
         var traits: UITraitCollection?
+        var alignment: NSTextAlignment?
+        var heading: Bool?
         var images = [String: UIImage]()
 
         func textView(_ textView: UITextView, editMenuForTextIn range: NSRange,
@@ -54,7 +70,15 @@ struct CitationLayout: UIViewRepresentable {
                 textView?.resignFirstResponder()
                 DispatchQueue.main.async { ask(snippet) }
             }
-            return UIMenu(children: [quote] + suggestedActions)
+            var items: [UIMenuElement] = [quote]
+            if let usage {
+                items.append(UIAction(title: "用量明细") { [weak textView] _ in
+                    textView?.selectedRange = NSRange(location: 0, length: 0)
+                    textView?.resignFirstResponder()
+                    DispatchQueue.main.async { usage() }
+                })
+            }
+            return UIMenu(children: items + suggestedActions)
         }
     }
 
@@ -84,14 +108,19 @@ struct CitationLayout: UIViewRepresentable {
     func updateUIView(_ view: UITextView, context: Context) {
         let state = context.coordinator
         state.ask = ask
+        state.usage = showUsage
         let traits = UITraitCollection(userInterfaceStyle: scheme == .dark ? .dark : .light)
         // Rendering another token elsewhere must not collapse a selection in this reply.
-        if state.rendered == value, state.traits == traits, state.images == loaded { return }
+        if state.rendered == value, state.traits == traits, state.images == loaded,
+           state.alignment == alignment, state.heading == heading { return }
+        state.alignment = alignment
+        state.heading = heading
         state.rendered = value
         state.traits = traits
         state.images = loaded
         let result = NSMutableAttributedString()
         let style = NSMutableParagraphStyle()
+        style.alignment = alignment
         style.minimumLineHeight = max(Nest.leading, UIFont.systemFont(ofSize: fontSize).lineHeight)
         var lastURL: URL?
         for run in value.runs {

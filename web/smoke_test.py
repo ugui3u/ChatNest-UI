@@ -32,6 +32,28 @@ def exercise(engine, url, server=None):
         server.server_close()
         page.goto(url + "index.html")
         page.reload()
+    # Render stored and streaming replies through the same path. No user data leaves this fixture.
+    page.evaluate(r"""() => {
+      const box = document.createElement('div');
+      function check(ok) { if (!ok) throw Error("Markdown regression: " + box.innerHTML); }
+      const table = "|地点|用时|代码|\r\n|:---|---:|:-:|\r\n|**兰花园**|90 分钟|`a|b`|\r\n|甲\\|乙|<br>文字|";
+      box.innerHTML = markdown(table);
+      check(box.querySelectorAll("tr").length === 3 && box.querySelectorAll("td").length === 6);
+      check(box.querySelector("td strong").textContent === "兰花园");
+      check(box.querySelector("td:nth-child(2)").style.textAlign === "right");
+      check(box.querySelector("td code").textContent === "a|b" && box.querySelector("td br"));
+      check(plain(table).includes("甲|乙 文字") && !plain(table).includes("---"));
+      box.innerHTML = markdown("这是**“重点”**的例子");
+      check(box.textContent === "这是**“重点”**的例子");
+      box.innerHTML = markdown("|甲|乙|\n|---|:", true);
+      check(box.querySelectorAll("th").length === 2 && !box.textContent.includes("---"));
+      box.innerHTML = markdown("```html\n|甲|乙|\n|---|---|\n\n<script>bad()</script>\n```");
+      check(!box.querySelector("table,script") && box.querySelector("code").textContent.includes("\n\n<script>"));
+      box.innerHTML = markdown("<WritingBlock>原文</WritingBlock><Cite ref=\"a\"/>\n\n<card>\n<text>标题</text>\n</card>");
+      check(box.textContent.includes("原文〔引用〕") && box.querySelector(".mdImport details"));
+      box.innerHTML = markdown("|甲|乙|\n|---|---|\n|<script>bad()</script>|[x](javascript:alert(1))|");
+      check(!box.querySelector("a,script"));
+    }""")
     assert not page.locator("#suggestion").count()
     assert "莺" in page.locator("#welcome strong").inner_text()
     assert page.locator("#welcome span").inner_text() == "你想先做哪件事？"
@@ -91,6 +113,11 @@ def exercise(engine, url, server=None):
     assert page.locator(".promptLine .bubble").first.evaluate(
         "el => [getComputedStyle(el).backgroundColor, getComputedStyle(el).color]"
     ) == ["rgb(236, 247, 255)", "rgb(38, 91, 131)"]
+    assert page.evaluate("""() => {
+      const now = new Date(2026, 0, 1, 0, 3);
+      return [now, new Date(2025, 11, 31, 23, 59), new Date(2025, 11, 30, 9, 5)]
+        .map(date => messageTime(date.getTime(), now));
+    }""") == ["今天 00:03", "昨天 23:59", "12月30日 09:05"]
     # One hour since the preceding answer, including the boundary second.
     page.evaluate("""() => {
       const now = Date.now();
@@ -173,6 +200,21 @@ def exercise(engine, url, server=None):
     assert page.locator(".noteRow").count() == 1
     page.reload()
     assert page.evaluate("currentAccent().id") == "black"
+    page.fill("#editor", "草稿")
+    act("effort")
+    assert page.locator("#level").evaluate("el => getComputedStyle(el).color") == "rgb(255, 255, 255)"
+    assert "rgb(255, 255, 255)" in page.locator("#range").evaluate("el => getComputedStyle(el).backgroundImage")
+    act("models")
+    act("selectModel", "gpt-5.1")
+    assert page.locator("#range").get_attribute("max") == "3"
+    act("models")
+    act("selectModel", "gpt-4o")
+    assert not page.locator("#range").count()
+    assert "GPT-4o" in page.locator(".choose").inner_text()
+    act("effort")
+    act("selectModel", "gpt-5.1")
+    assert page.locator("#level").inner_text() == "中"
+    assert page.locator("#editor").input_value() == "草稿"
     assert not errors, errors
     browser.close()
     print(engine.name, "offline reload" if server else "standalone", "passed")

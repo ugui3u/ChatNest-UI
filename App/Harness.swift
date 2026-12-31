@@ -21,7 +21,7 @@ struct HarnessError: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
-struct HarnessModel: Codable, Sendable {
+struct HarnessModel: Codable, Sendable, Equatable {
     let id: String
     let search: Bool
     let adjustable: Bool
@@ -81,6 +81,17 @@ struct HarnessConnection: Sendable {
         default: throw HarnessError("模型服务不可用，请检查地址。")
         }
     }
+    func usage(calls: Bool = false, receipt: UUID? = nil) async throws -> [UsageRow] {
+        struct Response: Decodable { let rows: [UsageRow] }
+        let payload = receipt.map { ["purpose": "replyUsage", "receipt": $0.uuidString] }
+            ?? ["purpose": calls ? "usageCalls" : "usage"]
+        var req = request("chat", data: try JSONEncoder().encode(payload))
+        req.timeoutInterval = 12
+        let (data, response) = try await Self.session.data(for: req)
+        try validate(response)
+        return try JSONDecoder().decode(Response.self, from: data).rows
+    }
+
     func savedNotes() async throws -> [String] {
         struct Response: Decodable { let memories: [String] }
         var req = request("chat", data: try JSONEncoder().encode(["purpose":"savedMemories"]))
@@ -229,7 +240,7 @@ struct HarnessConnection: Sendable {
                                 let event = try JSONDecoder().decode(ReplyEvent.self, from: Data(line.utf8))
                                 cursor += 1
                                 switch event.type {
-                                case "image", "delta", "status", "activity", "clearActivity", "annotated": stream.yield(event)
+                                case "usageReceipt", "image", "delta", "status", "activity", "clearActivity", "annotated": stream.yield(event)
                                 case "error": throw HarnessError(event.text ?? "生成失败")
                                 case "done": stream.finish(); return
                                 default: continue
@@ -297,6 +308,14 @@ enum DeviceService {
     static func record(_ status: String) {
         try? Data(status.utf8).write(to: URL.cachesDirectory.appending(path: "gateway-status.txt"), options: .atomic)
     }
+    static func refreshModels(_ config: HarnessConnection) {
+        guard config.models.first?.gatewayMemory == true, let paired = saved(),
+              paired.endpoint == config.endpoint, paired.token == config.token,
+              paired.models != config.models else { return }
+        let pairing = Pairing(address: paired.endpoint.absoluteString, token: paired.token, models: config.models)
+        guard let data = try? JSONEncoder().encode(pairing) else { return }
+        SecItemUpdate(key as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+    }
     static func restore() -> HarnessConnection? {
         let incoming = URL.cachesDirectory.appending(path: "gateway-pairing.json")
         if let data = try? Data(contentsOf: incoming) {
@@ -317,10 +336,11 @@ enum DeviceService {
         }
         return UserDefaults.standard.bool(forKey: disabled) ? nil : saved()
     }
-    static func setActive(_ server: HarnessConnection?) {
+    static func setActive(_ server: HarnessConnection?) -> Bool {
         let paired = saved()
-        UserDefaults.standard.set(server == nil || server?.endpoint != paired?.endpoint ||
-                                  server?.token != paired?.token, forKey: disabled)
+        let active = server != nil && server?.endpoint == paired?.endpoint && server?.token == paired?.token
+        UserDefaults.standard.set(!active, forKey: disabled)
+        return active
     }
 }
 #endif

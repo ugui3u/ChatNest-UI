@@ -1,5 +1,7 @@
 "use strict";
 function modelTitle(id) {
+  if (id === "gpt-4o") return "GPT-4o";
+  if (id === "gpt-5.1") return "GPT-5.1";
   if (id === "gpt-5.6-sol") return "5.6 Sol";
   if (id === "gpt-6.3-astra") return "6.3 Astra";
   return id;
@@ -52,7 +54,14 @@ const kernel = thread(
   "Kernel",
   examples.kernel.map(([who, text]) => message(who, text)),
 );
-const levels = ["即时", "标准", "高", "更高", "深度", "最高"];
+function effortLevels() {
+  if (live ? !selectedModel()?.adjustable : model === "gpt-4o") return [];
+  return model === "gpt-5.1" ? ["即时", "低", "中", "高"] : ["即时", "标准", "高", "更高", "深度", "最高"];
+}
+function effortTitle() {
+  const levels = effortLevels();
+  return levels[Math.min(level, levels.length - 1)] ?? "自动";
+}
 let level = 2,
   model = live ? "连接模型" : "6.3 Astra",
   tab = "home",
@@ -62,55 +71,181 @@ let level = 2,
   job = null;
 const activeChat = () => (tab === "kernel" ? kernel : current);
 function inline(text) {
-  return text.split(/(\(\[[^\]\n]+\]\(https?:\/\/[^\s]+?\)\))/g).map((part,i) => {
-    if (i % 2) {
-      const site = webSite(part.slice(part.lastIndexOf("](") + 2,-2));
-      if (site) return siteLink(site,"cite");
-    }
-    return inlineEmphasis(part);
-  }).join("");
+  // Tokenize first, so markup-looking content inside code is always literal.
+  const tokens = /(`+)([^\n]*?)\1|\(\[[^\]\n]+\]\(https?:\/\/[^\s]+?\)\)|\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)|<MemoryCite\s*\/>|<Cite\s+refs?=[^>]*?\/>|<\/?WritingBlock\b[^>]*>|<br\s*\/?>|<AsyncImage\s+query="([^"]*)"[^>]*?\/>/g;
+  let html = "", start = 0;
+  for (const match of text.matchAll(tokens)) {
+    html += inlineEmphasis(text.slice(start, match.index));
+    const [token, ticks, code, label, url, description] = match;
+    if (ticks) html += "<code>" + esc(code) + "</code>";
+    else if (url) {
+      const site = webSite(url);
+      html += site ? '<a href="' + esc(site.url) + '" target="_blank" rel="noopener noreferrer">' + inlineEmphasis(label) + '</a>' : esc(token);
+    } else if (token.startsWith("([")) {
+      const site = webSite(token.slice(token.lastIndexOf("](") + 2, -2));
+      html += site ? siteLink(site, "cite") : esc(token);
+    } else if (token.startsWith("<br")) html += "<br>";
+    else if (token.startsWith("<Cite")) html += "〔引用〕";
+    else if (token.startsWith("<MemoryCite")) html += "〔记忆〕";
+    else if (description) html += "〔图片：" + esc(description) + "〕";
+    start = match.index + token.length;
+  }
+  return html + inlineEmphasis(text.slice(start));
 }
 function inlineEmphasis(text) {
-  return esc(text).replace(/`([^`]+)`|\*\*(.+?)\*\*|\*([^*]+)\*/g, (_, code, bold, em) =>
-    code ? "<code>" + code + "</code>" : bold ? "<strong>" + bold + "</strong>" : "<em>" + em + "</em>",
-  );
+  let html = "", start = 0;
+  const markers = /\\([*_~\\])|\*\*(.+?)\*\*|__(.+?)__|\*([^*\n]+)\*|~~(.+?)~~/g;
+  for (const m of text.matchAll(markers)) {
+    const [raw, literal, bold, strong, em, strike] = m;
+    html += esc(text.slice(start, m.index));
+    start = m.index + raw.length;
+    // Match the native delimiter boundary around Chinese punctuation.
+    if (bold && ((/^[\p{P}\p{S}]/u.test(bold) && /[\p{L}\p{N}]/u.test(text[m.index - 1] || "")) ||
+                 (/[\p{P}\p{S}]$/u.test(bold) && /[\p{L}\p{N}]/u.test(text[start] || "")))) {
+      html += esc(raw);
+    } else if (literal) html += esc(literal);
+    else if (strike) html += "<del>" + esc(strike) + "</del>";
+    else if (em) html += "<em>" + esc(em) + "</em>";
+    else html += "<strong>" + esc(bold || strong) + "</strong>";
+  }
+  return html + esc(text.slice(start));
 }
-function markdown(src) {
-  return src
-    .replace(/^(#+ [^\n]+)\n(?=- )/gm, "$1\n\n")
-    .split(/\n\n+/)
-    .map((block) => {
-      if (block.startsWith("```")) {
-        const [lang, ...lines] = block.split("\n");
-        return `<pre><label>${esc(lang.slice(3))}${btn("copyCode", "复制代码", "Copy", "", "", 18)}</label><code>${esc(lines.filter((s) => s !== "```").join("\n"))}</code></pre>`;
+function tableCells(line) {
+  if (!line.includes("|")) return null;
+  let cell = "", pipe = false, trailing = false, ticks = 0;
+  const cells = [];
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    trailing = false;
+    if (c === "\\" && i + 1 < line.length) {
+      if (line[i+1] !== "|") cell += c;
+      cell += line[++i];
+    } else if (c === "`") {
+      const start = i;
+      while (line[i+1] === "`") i++;
+      const mark = line.slice(start,i+1);
+      if (ticks === mark.length) ticks = 0;
+      else if (!ticks && line.includes(mark,i+1)) ticks = mark.length;
+      cell += mark;
+    } else if (c === "|" && !ticks) {
+      if (pipe || cell) cells.push(cell.trim());
+      cell = "";
+      pipe = trailing = true;
+    } else cell += c;
+  }
+  if (!trailing) cells.push(cell.trim());
+  return pipe && cells.length ? cells : null;
+}
+function renderTable(rows, markers) {
+  const count = rows.reduce((n,row) => Math.max(n,row.length), 0);
+  const aligns = Array.from({length:count}, (_, i) => {
+    const mark = markers[i] || "";
+    return mark.endsWith(":") ? (mark.startsWith(":") ? "center" : "right") : "left";
+  });
+  const row = (cells, tag) => "<tr>" + aligns.map((align,i) =>
+    "<" + tag + (tag === "th" ? ' scope="col"' : '') + ' style="text-align:' + align + '">' +
+    inline(cells[i] || "") + "</" + tag + ">").join("") + "</tr>";
+  return '<div class="mdTable" tabindex="0"><table><thead>' + row(rows[0],"th") +
+    "</thead><tbody>" + rows.slice(1).map(cells => row(cells,"td")).join("") + "</tbody></table></div>";
+}
+function markdown(src, streaming = false) {
+  const lines = src.replace(/\r\n?/g, "\n").split("\n");
+  let html = "", paragraph = [];
+  function flush() {
+    if (paragraph.length) html += "<p>" + inline(paragraph.join("\n")) + "</p>";
+    paragraph = [];
+  }
+  for (let i = 0; i < lines.length;) {
+    const raw = lines[i++], text = raw.trim();
+    if (!text) { flush(); continue; }
+    if (streaming && text === "|" && i === lines.length) break;
+    const fence = text.match(/^(`{3,}|~{3,})(.*)$/);
+    if (fence) {
+      flush();
+      const start = i;
+      const end = new RegExp("^" + fence[1][0] + "{" + fence[1].length + ",}$");
+      while (i < lines.length && !end.test(lines[i].trim())) i++;
+      html += "<pre><label>" + esc(fence[2].trim() || "代码") + btn("copyCode","复制代码","Copy","","",18) +
+        "</label><code>" + esc(lines.slice(start,i).join("\n")) + "</code></pre>";
+      i++;
+      continue;
+    }
+    const head = tableCells(text);
+    if (head) {
+      const next = lines[i]?.trim() || "", marks = tableCells(next);
+      const ready = marks?.length === head.length && marks.every(c => /^:?-+:?$/.test(c));
+      if (ready || (streaming && text.startsWith("|") && i >= lines.length-1 && /^[\s|:-]*$/.test(next))) {
+        flush();
+        i++;
+        const rows = [head];
+        while (i < lines.length) {
+          const cells = tableCells(lines[i].trim());
+          if (!cells) break;
+          rows.push(cells);
+          i++;
+        }
+        if (streaming && i === lines.length-1 && lines[i].trim() === "|") i++;
+        html += renderTable(rows, ready ? marks : []);
+        continue;
       }
-      if (block === "---") return "<hr>";
-      if (block.startsWith("#")) return "<h3>" + inline(block.replace(/^#+\s*/, "")) + "</h3>";
-      if (block.startsWith("> ")) return "<blockquote>" + inline(block.slice(2)) + "</blockquote>";
-      if (/^(- |\d+\.)/.test(block))
-        return (
-          "<div>" +
-          block
-            .split("\n")
-            .map(
-              (s) =>
-                '<div class="bullet"><b>' +
-                esc(s.split(" ")[0].replace(/^-/, "•")) +
-                "</b><div>" +
-                inline(s.slice(s.indexOf(" ") + 1)) +
-                "</div></div>",
-            )
-            .join("") +
-          "</div>"
-        );
-      return "<p>" + inline(block) + "</p>";
-    })
-    .join("");
+    }
+    const wrapper = text.includes(">") && text.match(/^<(AppBlock|card|box|row|grid|svg|text)(?=[ >])/);
+    if (wrapper) {
+      const tag = wrapper[1];
+      let depth = 0, end = i-1;
+      do {
+        const line = lines[end++].trim();
+        for (const [element, name] of line.matchAll(/<\/?(AppBlock|card|box|row|grid|svg|text)(?=[ >])[^>]*>/g)) {
+          if (tag === name && !element.endsWith("/>")) depth += element.startsWith("</") ? -1 : 1;
+        }
+      } while (depth > 0 && end < lines.length);
+      if (!depth) {
+        flush();
+        const source = lines.slice(i-1,end).join("\n");
+        const appBlock = tag === "AppBlock";
+        const labels = source.replace(/\{#each\s+(\[[^\n]+\])\s+as\s+\w+\}/g, (token, value) => {
+          try {
+            const rows = JSON.parse(value).map(item => Array.isArray(item) && item.every(s=>typeof s==="string")
+              ? item.join(" · ") : typeof item === "string" ? item : "");
+            return "\n" + rows.join("\n") + "\n";
+          } catch { return token; }
+        });
+        const description = appBlock ? (text.match(/title="([^"]+)"/)?.[1] || "") :
+          labels.replace(/<(?:br\s*\/?|\/(?:text|title|caption|row|box|grid-item))>/g,"\n")
+            .replace(/<\/?[\w-]+\b[^>]*>/g,"").split("\n").map(v=>v.trim()).filter(v=>v && !/[{}]/.test(v)).join("\n");
+        html += '<div class="mdImport">' + esc(description) + '<details><summary>查看' +
+          (appBlock ? "应用" : tag === "svg" ? "图形" : "卡片") + '原文</summary><pre>' + esc(source) + '</pre></details></div>';
+        i = end;
+        continue;
+      }
+    }
+    const title = text.match(/^(#{1,6})\s+(.+)/);
+    const bullet = text.match(/^([-*+]|\d+[.)])\s+(.+)/);
+    if (/^(-{3,}|_{3,}|\*{3,})$/.test(text)) { flush(); html += "<hr>"; }
+    else if (title) { flush(); html += "<h3>" + inline(title[2]) + "</h3>"; }
+    else if (text.startsWith(">")) {
+      flush();
+      const quote = [text.slice(1).trim()];
+      while (i < lines.length && lines[i].trim().startsWith(">")) quote.push(lines[i++].trim().slice(1).trim());
+      html += "<blockquote>" + inline(quote.join("\n")) + "</blockquote>";
+    } else if (bullet) {
+      flush();
+      const task = bullet[2].match(/^\[([ xX])\]\s+(.*)/);
+      const marker = task ? (task[1] === " " ? "☐" : "☑") : bullet[1].length === 1 ? "•" : bullet[1];
+      const indent = raw.match(/^\s*/)[0].replace(/\t/g,"    ").length;
+      html += '<div class="bullet" style="padding-left:' + indent * 8 + 'px"><b>' + esc(marker) +
+        "</b><div>" + inline(task ? task[2] : bullet[2]) + "</div></div>";
+    } else paragraph.push(raw);
+  }
+  flush();
+  return html;
 }
 function plain(src) {
   const el = document.createElement("div");
   el.innerHTML = markdown(src);
-  all("pre label", el).forEach((n) => n.remove());
+  all("pre label, .mdImport details", el).forEach((n) => n.remove());
+  all("th, td, .bullet b", el).forEach((cell) => cell.append(" "));
+  all("br", el).forEach((br) => br.replaceWith(" "));
   return [...el.children]
     .map((e) => e.textContent)
     .join(" ")
@@ -130,11 +265,15 @@ function attached(a) {
     ? `<img class="photo" alt="照片预览" src="${a.photo}">`
     : `<span class="file">${icon("FileDocument")}${esc(a.name)}</span>`;
 }
-function messageTime(sentAt) {
+function messageTime(sentAt, now = new Date()) {
   if (!Number.isFinite(sentAt)) return "";
   const d = new Date(sentAt);
   if (Number.isNaN(d.getTime())) return "";
-  const day = d.toDateString() === new Date().toDateString() ? "今天" : (d.getMonth()+1)+"月"+d.getDate()+"日";
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const day = d.toDateString() === now.toDateString() ? "今天"
+    : d.toDateString() === yesterday.toDateString() ? "昨天"
+    : (d.getMonth()+1)+"月"+d.getDate()+"日";
   return day + " " + d.toTimeString().slice(0, 5);
 }
 function renderMessage(m, i, k = false, previous) {
@@ -304,7 +443,7 @@ function drawComposer() {
  <div class="context" hidden></div>
  <button class="inlineQuote" hidden data-act="removeQuote" aria-label="移除引用"></button>
  <textarea id="editor" rows="1" autocomplete="off" aria-label="消息" placeholder="${k ? "给 " + esc(prefs.name) + " 发消息" : "有问题，随便问"}"></textarea>
- <div class="bar">${btn("attach", "附件", "PlusLg")}<button class="choose" data-act="effort">${icon("Bolt", 15)} ${esc(modelTitle(model))} <span>${live && !selectedModel()?.adjustable ? "自动" : levels[level]}</span></button><span class="spacer"></span>${btn("dictate", "麦克风", "Mic")}<button id="submit"></button></div>`;
+ <div class="bar">${btn("attach", "附件", "PlusLg")}<button class="choose" data-act="effort">${icon("Bolt", 15)} ${esc(modelTitle(model))} <span>${effortTitle()}</span></button><span class="spacer"></span>${btn("dictate", "麦克风", "Mic")}<button id="submit"></button></div>`;
   const field = $("#editor");
   field.value = c.draft;
   field.onfocus = () => {
@@ -548,21 +687,18 @@ async function generate(searchOnce = false) {
 }
 function effortPanel() {
   if (live && !models.length) return openPage("connection");
-  if (live && !selectedModel().adjustable) {
-    return placeMenu(
-      models.map((m) => [modelTitle(m.id), m.id === model ? "Check" : "", "selectModel", m.id]),
-      $(".choose"),
-    );
-  }
+  const last = effortLevels().length - 1;
+  if (last < 0) return actions.models(null, $(".choose"));
   const bar = () => {
     const s = $("#range");
-    $("#level").textContent = levels[level];
-    s.value = level;
-    s.style.setProperty("--progress", level / 5);
-    $(".choose span").textContent = levels[level];
+    $("#level").textContent = effortTitle();
+    s.value = Math.min(level, last);
+    s.style.setProperty("--steps", last);
+    s.style.setProperty("--progress", s.valueAsNumber / last);
+    $(".choose span").textContent = effortTitle();
   };
   pop(
-    `<section class="effort"><div>${btn("fast", "快速", "Bolt", "blue")}<button data-act="models"><b id="level"></b><span>${esc(modelTitle(model))} ${icon("ChevronRight", 15)}</span></button>${btn("reset", "恢复默认", "ArrowRotateCw")}</div><label class="glass"><input id="range" type="range" min="0" max="5" aria-label="推理档位"></label></section>`,
+    `<section class="effort"><div>${btn("fast", "快速", "Bolt", "blue")}<button data-act="models"><b id="level"></b><span>${esc(modelTitle(model))} ${icon("ChevronRight", 15)}</span></button>${btn("reset", "恢复默认", "ArrowRotateCw")}</div><label class="glass"><input id="range" type="range" min="0" max="${last}" aria-label="推理档位"></label></section>`,
     "effortBack",
   );
   $("#range").oninput = (e) => {
@@ -746,7 +882,7 @@ Object.assign(actions, {
   },
   models(_, b) {
     placeMenu(
-      (live ? models.map((m) => m.id) : ["6.3 Astra", "GPT-5.5", "GPT-5.4 mini"]).map((n) => [
+      (live ? models.map((m) => m.id) : ["6.3 Astra", "GPT-5.5", "GPT-5.4 mini", "gpt-5.1", "gpt-4o"]).map((n) => [
         modelTitle(n),
         n === model ? "Check" : "",
         "selectModel",
@@ -767,9 +903,9 @@ Object.assign(actions, {
       " " +
       esc(modelTitle(n)) +
       " <span>" +
-      (live && !selectedModel().adjustable ? "自动" : levels[level]) +
+      effortTitle() +
       "</span>";
-    if (live && !selectedModel().adjustable) return;
+    if (!effortLevels().length) return;
     effortPanel();
   },
   prepareImagePrompt() {

@@ -28,6 +28,7 @@ export async function connect(model, payload, signal, conversation) {
   const path = { ollama: "/api/chat", responses: "/responses", chat: "/chat/completions" }[model.protocol];
   const headers = { "Content-Type": "application/json" };
   if (conversation) headers["X-Conversation-ID"] = conversation;
+  if (conversation && model.receipt) headers["X-ChatNest-Usage-ID"] = model.receipt;
   if (model.key) headers.Authorization = "Bearer " + model.key;
   const response = await fetch(model.base + path, {
     method: "POST",

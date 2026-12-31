@@ -16,6 +16,7 @@ struct Message: Identifiable, Equatable, Sendable, Codable {
     var attachment: ChatAttachment?
     var activity: SearchRecord?
     var modelID: String?
+    var usageReceipt: UUID?
     var sentAt: Date?
     var imageDemo: Bool?
     init(_ author: Author, _ text: String, quote: String? = nil) {
@@ -51,7 +52,15 @@ enum ChatPresentation {
         let parts = calendar.dateComponents([.month, .day, .hour, .minute], from: date)
         guard let month = parts.month, let day = parts.day, let hour = parts.hour, let minute = parts.minute
         else { return "" }
-        let label = calendar.isDate(date, inSameDayAs: now) ? "今天" : "\(month)月\(day)日"
+        let label: String
+        if calendar.isDate(date, inSameDayAs: now) {
+            label = "今天"
+        } else if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+                  calendar.isDate(date, inSameDayAs: yesterday) {
+            label = "昨天"
+        } else {
+            label = "\(month)月\(day)日"
+        }
         return label + String(format: " %02d:%02d", hour, minute)
     }
 
@@ -60,8 +69,29 @@ enum ChatPresentation {
         return sent.timeIntervalSince(previous) >= 3600
     }
 
+    static func replyModelLabel(_ id: String?) -> String {
+        guard let id = id?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else {
+            return "模型未记录"
+        }
+        return "已使用 " + modelDisplayName(id)
+    }
+
+    static func modelDisplayName(_ id: String) -> String {
+        switch id.lowercased() {
+        case "gpt-4o", "gpt-4o-wm": "GPT-4o"
+        case "gpt-5.1", "gpt-5.1-wm": "GPT-5.1"
+        case "gpt-5.6-sol", "gpt-5.6-sol-wm", "5.6 sol": "GPT-5.6 Sol"
+        case "gpt-6-astra-wm": "GPT-6 Astra"
+        case "gpt-6.2-astra-wm": "GPT-6.2 Astra"
+        case "gpt-6.3-astra", "gpt-6.3-astra-wm", "6.3 astra": "GPT-6.3 Astra"
+        default: id
+        }
+    }
+
     static func modelTitle(_ id: String) -> String {
         switch id {
+        case "gpt-4o": "GPT-4o"
+        case "gpt-5.1": "GPT-5.1"
         case "gpt-5.6-sol": "5.6 Sol"
         case "gpt-6.3-astra": "6.3 Astra"
         default: id
@@ -137,7 +167,7 @@ final class ChatStore {
     var progress: String { response.progress }
     private(set) var failure: String?
 
-    func replace(with records: [ThreadRecord], model: String) {
+    func replace(with records: [ThreadRecord], model: String, restoring thread: UUID? = nil) {
         cancel()
         for task in titleTasks.values { task.cancel() }
         titleTasks.removeAll()
@@ -146,7 +176,7 @@ final class ChatStore {
         self.effort = 2
         let blank = ThreadRecord(title: "新聊天", messages: [])
         items = [blank] + records.filter { !$0.messages.isEmpty }
-        selected = blank.id
+        selected = items.first { $0.id == thread && !$0.archived }?.id ?? blank.id
         changed?()
     }
     private let service: any ChatService

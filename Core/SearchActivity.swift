@@ -12,6 +12,7 @@ struct SearchRecord: Codable, Equatable, Sendable {
 
 struct ReplyEvent: Decodable, Sendable {
     var type: String
+    var receipt: UUID?
     var photo: String?
     var text: String?
     var sites: [String]?
@@ -30,10 +31,14 @@ struct ReplyState {
     var progress = "正在思考"
     var pending: SearchRecord?
     var writing = false
+    private var receipt: UUID?
 
     mutating func apply(_ event: ReplyEvent, to messages: inout [Message]) {
         let text = event.text ?? ""
         switch event.type {
+        case "usageReceipt":
+            receipt = event.receipt
+            if writing { messages[messages.count - 1].usageReceipt = receipt }
         case "status":
             progress = text
         case "clearActivity":
@@ -59,6 +64,7 @@ struct ReplyState {
                 let seconds = elapsed
                 pending?.seconds = seconds
                 message.activity = pending
+                message.usageReceipt = receipt
                 pending = nil
                 messages.append(message)
                 writing = true
