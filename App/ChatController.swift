@@ -3,6 +3,17 @@ import SwiftUI
 import Combine
 import AVFoundation
 
+// The keyboard guide moves the composer inside this view after the parent
+// controller's layout pass. Read its frame only once its siblings are laid out.
+final class ChatCanvas: UIView {
+    var didLayout: (() -> Void)?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        didLayout?()
+    }
+}
+
 final class ChatController: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     let store: ChatStore
     let composer = Composer()
@@ -10,9 +21,14 @@ final class ChatController: UIViewController, UIScrollViewDelegate, UIGestureRec
     var recentSearches: [UUID] = []
     private var followUpDelay: Task<Void, Never>?
     let effort = EffortPanel()
+    var followsDefaultModel: Bool?
+    var openingModelPicker = false
+    #if CHATNEST_PRIVATE
+    var pairedModelRefresh: Task<Void, Never>?
+    #endif
     let speech = AVSpeechSynthesizer()
     // The transcript and composer slide together, underneath the fixed navigation controls.
-    let chatCanvas = UIView()
+    let chatCanvas = ChatCanvas()
     let projectShade = UIView()
     var projectHost: UIHostingController<ProjectHub>?
     let chatPan = PageBackPan()
@@ -24,11 +40,9 @@ final class ChatController: UIViewController, UIScrollViewDelegate, UIGestureRec
     lazy var greeting = UIHostingController(rootView: Greeting(preferences: workspace.preferences))
     let topFade = Fade(top: true)
     let bottomFade = Fade(top: false)
-    let leftGlass = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
-    private let leftShadow = UIView()
-    private let rightShadow = UIView()
+    let leftGlass = NavigationInk.glass(radius: Nest.radius)
     let left = symbol(ChatIcon.menu, "历史会话", "drawer")
-    let right = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+    let right = NavigationInk.glass(radius: Nest.radius)
     let projectButton = UIButton(type: .system)
     private var projectBadge: (name: String, icon: Int)?
     let voice = symbol(NavigationInk.voice, "语音", "voice")
@@ -44,6 +58,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate, UIGestureRec
     private var settingOffset = false
     private var currentID: UUID?
     private var historyPage = 0
+    private lazy var importedDetails = ImportedMessageDetails.local()
     private var measuredHeight: CGFloat = 0
     let testingLayout = ProcessInfo.processInfo.arguments.contains("-ui-test")
     private var lastExpanded = false
@@ -80,12 +95,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate, UIGestureRec
         embed(greeting, in: chatCanvas)
         greeting.safeAreaRegions = []
         [topFade, bottomFade, projectButton, jump, composer].forEach { chatCanvas.addSubview($0) }
-        // A glass view clips its blur at the edge of the capsule. Keep its shadow outside.
-        for shadow in [leftShadow, rightShadow] {
-            shadow.isUserInteractionEnabled = false
-            shadow.floating(Nest.radius, strength: 0.085)
-        }
-        [tabs, leftShadow, rightShadow, leftGlass, left, right, effort].forEach { view.addSubview($0) }
+        chatCanvas.didLayout = { [weak self] in self?.layoutTranscript() }
+        [tabs, leftGlass, left, right, effort].forEach { view.addSubview($0) }
         projectButton.tintColor = Nest.ink
         projectButton.accessibilityIdentifier = "currentProject"
         projectButton.addAction(UIAction { [weak self] _ in
@@ -111,6 +122,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate, UIGestureRec
         tap.cancelsTouchesInView = false
         tap.delegate = self
         scroll.addGestureRecognizer(tap)
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshMessageTimes(_:)),
+                                               name: UIApplication.significantTimeChangeNotification, object: nil)
         store.changed = { [weak self] in
             guard let self else { return }
             self.render()
@@ -130,6 +143,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate, UIGestureRec
         let guide = view.keyboardLayoutGuide
         guide.usesBottomSafeArea = false
         composer.translatesAutoresizingMaskIntoConstraints = false
+        jump.translatesAutoresizingMaskIntoConstraints = false
         barHeight = composer.heightAnchor.constraint(equalToConstant: Nest.compact)
         barSide = composer.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: Nest.margin)
         let follow = composer.bottomAnchor.constraint(equalTo: guide.topAnchor, constant: -Nest.keyboardGap)
@@ -139,6 +153,10 @@ final class ChatController: UIViewController, UIScrollViewDelegate, UIGestureRec
         view.addLayoutGuide(lift)
         NSLayoutConstraint.activate([
             barHeight, barSide, composer.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            jump.centerXAnchor.constraint(equalTo: composer.centerXAnchor),
+            jump.bottomAnchor.constraint(equalTo: composer.topAnchor, constant: -13.67),
+            jump.widthAnchor.constraint(equalToConstant: 36),
+            jump.heightAnchor.constraint(equalToConstant: 36),
             lift.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             lift.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             lift.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -Nest.restingGap),
@@ -188,16 +206,16 @@ final class ChatController: UIViewController, UIScrollViewDelegate, UIGestureRec
         super.viewDidLayoutSubviews()
         let w = view.bounds.width, h = view.bounds.height
         let safe = view.safeAreaInsets
-        scroll.frame = view.bounds
         history.view.frame = view.bounds
-        topFade.frame = CGRect(x: 0, y: 0, width: w, height: safe.top + 90)
+        topFade.frame = CGRect(x: 0, y: 0, width: w, height: safe.top + 60)
         if testingLayout {
             // XCUITest's keyboard frame can exclude the Chinese candidate strip.
             let keyboardTop = view.keyboardLayoutGuide.layoutFrame.minY
             composer.attachment.accessibilityValue = String(Double(keyboardTop))
         }
-        let top = composer.frame.minY
-        bottomFade.frame = CGRect(x: 0, y: top - 42, width: w, height: h - top + 42)
+        // Only veil the tab strip. The composer samples the conversation directly.
+        let fadeHeight = max(18, safe.bottom) + Nest.restingGap + 64
+        bottomFade.frame = CGRect(x: 0, y: h - fadeHeight, width: w, height: fadeHeight)
         let tabWidth = min(w - 8, CGFloat(tabs.arrangedSubviews.count) * 86)
         tabs.frame = CGRect(x: (w - tabWidth) / 2, y: h - max(18, safe.bottom) - 32, width: tabWidth, height: 40)
         let keyboardY = view.keyboardLayoutGuide.layoutFrame.minY
@@ -210,17 +228,18 @@ final class ChatController: UIViewController, UIScrollViewDelegate, UIGestureRec
         let temporaryChat = store.current.messages.isEmpty
         let size: CGFloat = more.isHidden ? 44 : (temporaryChat ? 100 : 104)
         right.frame = CGRect(x: w - 16 - size, y: safe.top, width: size, height: 44)
-        for (shadow, control) in [(leftShadow, leftGlass), (rightShadow, right)] where shadow.frame != control.frame {
-            shadow.frame = control.frame
-            shadow.layer.shadowPath = UIBezierPath(roundedRect: shadow.bounds, cornerRadius: Nest.radius).cgPath
-        }
         let margin = w - right.frame.minX + 6
         projectButton.frame = CGRect(x: margin, y: safe.top, width: max(0, w - 2 * margin), height: 44)
         voice.frame = CGRect(x: more.isHidden ? 0 : 1.67, y: 0, width: 44, height: 44)
         // The two SVGs have different optical centers inside the same control.
         more.frame = CGRect(x: temporaryChat ? 55 : 56.67, y: temporaryChat ? 0 : 0.5, width: 44, height: 44)
-        jump.frame = CGRect(x: w / 2 - 18, y: top - 49.67, width: 36, height: 36)
-        let titleY = keyboardUp ? (safe.top + 44 + top) / 2 : h / 2
+    }
+
+    private func layoutTranscript() {
+        let w = chatCanvas.bounds.width, h = chatCanvas.bounds.height
+        scroll.frame = chatCanvas.bounds
+        let top = composer.frame.minY
+        let titleY = workspace.keyboardUp ? (view.safeAreaInsets.top + 44 + top) / 2 : h / 2
         greeting.view.frame = CGRect(x: 0, y: titleY - 48, width: w, height: 96)
         if previousWidth != w {
             previousWidth = w
@@ -252,8 +271,6 @@ final class ChatController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     func updateHeader() {
         updateProjectButton()
-        leftShadow.isHidden = !inProjectChat
-        rightShadow.isHidden = !inProjectChat
         let empty = store.current.messages.isEmpty
         let expanded = composer.expanded
         let hideMore = empty && (inProjectChat || !expanded)
@@ -270,7 +287,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate, UIGestureRec
         greeting.view.isUserInteractionEnabled = false
         topFade.isHidden = empty
         if empty && greeting.rootView.preferences !== workspace.preferences {
-            greeting.rootView = Greeting(preferences: workspace.preferences)
+            greeting.rootView.preferences = workspace.preferences
         }
         if lastExpanded != expanded {
             lastExpanded = expanded
@@ -303,12 +320,21 @@ final class ChatController: UIViewController, UIScrollViewDelegate, UIGestureRec
         if !movingBack { scroll.contentOffset = CGPoint(x: 0, y: -topInset) }
     }
 
+    @objc private func refreshMessageTimes(_ notification: Notification) {
+        render()
+    }
+
     private func render() {
         let record = store.current
         if store.active || currentID != record.id { historyPage = 0 }
         if currentID != record.id {
             workspace.dictation?.cancel()
             currentID = record.id
+            if record.messages.isEmpty {
+                let next = ((workspace.defaults?.integer(forKey: "greetingVariation") ?? greeting.rootView.variation) + 1) % 3
+                greeting.rootView.variation = next
+                workspace.defaults?.set(next, forKey: "greetingVariation")
+            }
             following = true
             anchor = nil
             composer.reset(record.draft, quote: record.quote)
@@ -340,10 +366,10 @@ final class ChatController: UIViewController, UIScrollViewDelegate, UIGestureRec
         let page = ChatPresentation.page(count: record.messages.count, offset: historyPage)
         let offset = historyPage
         feed.rootView = Transcript(
-            accent: workspace.chatAccent, messages: Array(record.messages[page]), branch: record.branch,
+            accent: workspace.chatAccent, messages: record.messages[page].map(importedDetails.display), branch: record.branch,
             parentTitle: record.branch.flatMap { branch in store.items.first { $0.id == branch.parent }?.title },
             pageStart: page.lowerBound,
-            previousSentAt: page.lowerBound > 0 ? record.messages[page.lowerBound - 1].sentAt : nil,
+            previousSentAt: page.lowerBound > 0 ? importedDetails.display(record.messages[page.lowerBound - 1]).sentAt : nil,
             phase: store.phase, progress: store.progress,
             pending: store.response.pending,
             resize: { [weak self] in self?.following = false },

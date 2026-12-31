@@ -428,7 +428,7 @@ final class Drawer: UIViewController, UIGestureRecognizerDelegate {
 
     func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard recognizer === openingPan else { return true }
-        guard !open, let host = parent as? ChatController, host.effort.isHidden,
+        guard !open, let host = parent as? ChatController, host.effort.isHidden, !host.workspace.sortingTools,
               host.projectHost == nil, host.presentedViewController == nil else { return false }
         var node = touch.view
         while let element = node, element !== host.view {

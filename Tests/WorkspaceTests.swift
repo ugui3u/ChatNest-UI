@@ -35,7 +35,10 @@
             model.query = "项目"
             #expect(model.matches == [.projects])
             model.query = ""
-            #expect(model.matches.count == 9)
+            #expect(model.matches.count == 10)
+            #expect(Array(model.matches.suffix(2)) == [.sites, .usage])
+            model.query = "用量"
+            #expect(model.matches == [.usage])
             for card in model.order {
                 #expect(card.icon.size == CGSize(width: 28, height: 28))
                 #expect(card.icon.renderingMode == .alwaysOriginal)

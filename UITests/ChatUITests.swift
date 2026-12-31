@@ -43,6 +43,25 @@ final class ChatUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed)
     }
 
+    func testUsageNavigation() {
+        launch()
+        XCTAssertTrue(app.staticTexts["greetingPrompt"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["tab4"].exists)
+        app.buttons["tab2"].tap()
+        let tile = app.buttons["tool-用量"]
+        app.swipeUp()
+        XCTAssertTrue(tile.waitForExistence(timeout: 3))
+        XCTAssertEqual(tile.frame.midY, app.buttons["tool-站点"].frame.midY, accuracy: 2)
+        XCTAssertGreaterThan(tile.frame.midX, app.buttons["tool-站点"].frame.midX)
+        shot("usageCard")
+        tile.tap()
+        XCTAssertTrue(app.staticTexts["连接小窝后查看用量"].waitForExistence(timeout: 3))
+        app.buttons["closeUsage"].tap()
+        XCTAssertTrue(tile.waitForExistence(timeout: 3))
+        app.buttons["tab0"].tap()
+        XCTAssertTrue(app.textViews["editor"].waitForExistence(timeout: 3))
+    }
+
     func testSearchProgress() {
         launch()
         focus()
@@ -71,6 +90,23 @@ final class ChatUITests: XCTestCase {
         sites.tap()
         time.tap()
         disappears(sites)
+    }
+
+    func testMarkdownTables() {
+        launch("表格预览", dark: true)
+        let tables = app.scrollViews.matching(identifier: "markdownTable")
+        let wide = tables.element(boundBy: 1)
+        XCTAssertTrue(wide.waitForExistence(timeout: 5))
+        XCTAssertEqual(tables.count, 2)
+        let end = wide.textViews.matching(NSPredicate(format: "value == %@", "出行建议")).firstMatch
+        shot("tableDark")
+        wide.swipeLeft()
+        XCTAssertTrue(end.waitForExistence(timeout: 3))
+        XCTAssertTrue(end.isHittable)
+        shot("tableEnd")
+        wide.swipeRight()
+        XCTAssertFalse(app.buttons["newChat"].isHittable)
+        XCTAssertTrue(app.buttons["drawer"].isHittable)
     }
 
     func testReferenceStates() throws {
@@ -329,7 +365,7 @@ final class ChatUITests: XCTestCase {
         drawerDrag(0.76, 0.97, at: 0.52)
         XCTAssertTrue(newChat.waitForExistence(timeout: 3))
         newChat.tap()
-        XCTAssertTrue(app.staticTexts["你想先做哪件事？"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["greetingPrompt"].waitForExistence(timeout: 3))
         drawerDrag(0.48, 0.60, at: 0.61, hold: 0.25)
         XCTAssertFalse(newChat.exists)
         XCTAssertTrue(editor.isHittable)
@@ -347,7 +383,7 @@ final class ChatUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["第一次看星星，该做哪些准备？"].waitForExistence(timeout: 4))
         app.buttons["drawer"].tap()
         app.buttons["newChat"].tap()
-        XCTAssertTrue(app.staticTexts["你想先做哪件事？"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["greetingPrompt"].waitForExistence(timeout: 4))
     }
 
     func testEmptyDismissReturnsToCompactBar() {
@@ -367,6 +403,45 @@ final class ChatUITests: XCTestCase {
         let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.003, dy: 0.32))
         edge.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.32)))
         XCTAssertTrue(app.buttons["thread-新聊天"].waitForExistence(timeout: 4))
+    }
+
+    func testKeyboardWhileReadingHistory() throws {
+        launch("长文阅读")
+        let list = app.scrollViews["conversation"]
+        let jump = app.buttons["jump"]
+        list.swipeDown()
+        XCTAssertTrue(jump.waitForExistence(timeout: 4))
+        let body = app.textViews["replyBody"].firstMatch
+        let offset = body.frame.minY
+        shot("reading")
+        focus()
+        shot("readingUp")
+        XCTAssertEqual(body.frame.minY, offset, accuracy: 2)
+        XCTAssertEqual(editor.frame.minY - jump.frame.maxY, 28, accuracy: 2)
+        XCTAssertEqual(try keyboardTop() - editor.frame.minY, 90, accuracy: 2)
+        jump.tap()
+        disappears(jump)
+        let last = app.buttons["更多操作"].firstMatch
+        XCTAssertTrue(last.isHittable)
+        XCTAssertGreaterThan(last.frame.midY, editor.frame.minY - 130)
+        XCTAssertLessThan(last.frame.maxY, editor.frame.minY - 14)
+        shot("atEnd")
+    }
+
+    func testFocusKeepsLastReplyAboveComposer() {
+        launch("夜空笔记")
+        let last = app.buttons["更多操作"].firstMatch
+        XCTAssertTrue(last.waitForExistence(timeout: 4))
+        for index in 1...2 {
+            focus()
+            shot("bottomFocus" + String(index))
+            XCTAssertFalse(app.buttons["jump"].exists)
+            XCTAssertTrue(last.isHittable)
+            XCTAssertGreaterThan(last.frame.midY, editor.frame.minY - 130)
+            XCTAssertLessThan(last.frame.maxY, editor.frame.minY - 14)
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.32)).tap()
+            disappears(keyboard)
+        }
     }
 
     func testInteractiveDismissAndDraft() {
@@ -695,7 +770,7 @@ final class ChatUITests: XCTestCase {
     func testHubEmptyCenter() {
         launch("projects")
         let title = app.staticTexts["greeting"]
-        let line = app.staticTexts["你想先做哪件事？"]
+        let line = app.staticTexts["greetingPrompt"]
         XCTAssertTrue(title.waitForExistence(timeout: 4))
         shot("home")
         XCTAssertEqual(title.frame.midX, app.frame.midX, accuracy: 2)
@@ -1208,6 +1283,132 @@ final class ChatUITests: XCTestCase {
         XCTAssertTrue(app.buttons["settings-账户"].label.contains("ABC"))
     }
 
+    func testModelSheetOnEmptyChat() throws {
+        launch()
+        focus()
+        // XCUI's keyboard frame excludes the suggestion bar. Use the app's layout guide.
+        let keyboardY = try keyboardTop()
+        app.buttons["model"].tap()
+        let label = app.buttons["models"]
+        XCTAssertTrue(label.waitForExistence(timeout: 3))
+        XCTAssertTrue(keyboard.exists)
+        XCTAssertEqual(try keyboardTop(), keyboardY, accuracy: 1)
+        let track = app.descendants(matching: .any)["effortTrack"]
+        XCTAssertEqual(track.frame.maxY, keyboardY, accuracy: 1)
+        XCTAssertLessThan(label.frame.maxY, track.frame.minY)
+        shot("emptyEffort")
+        label.tap()
+        let done = app.buttons["modelDone"]
+        let last = app.buttons["GPT-4o"]
+        XCTAssertTrue(done.waitForExistence(timeout: 4))
+        disappears(keyboard)
+        shot("emptyModels")
+        XCTAssertTrue(last.isHittable)
+        XCTAssertLessThan(last.frame.maxY, done.frame.minY)
+        XCTAssertTrue(app.buttons["默认"].isSelected)
+        let header = app.staticTexts["选择模型"]
+        XCTAssertGreaterThan(header.frame.midY, app.frame.height * 0.3)
+        let start = app.scrollViews["modelList"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.58))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -270)),
+                    withVelocity: .slow, thenHoldForDuration: 0.15)
+        shot("largeModels")
+        XCTAssertLessThan(header.frame.midY, app.frame.height * 0.22)
+        last.tap()
+        XCTAssertTrue(last.isSelected)
+        done.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["model"].label.contains("GPT-4o"))
+        XCTAssertFalse(app.buttons["fast"].exists)
+        app.buttons["model"].tap()
+        XCTAssertTrue(done.waitForExistence(timeout: 3))
+        disappears(keyboard)
+        XCTAssertTrue(last.isSelected)
+        shot("directModels")
+        app.buttons["默认"].tap()
+        let top = header.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        top.press(forDuration: 0.05, thenDragTo: top.withOffset(CGVector(dx: 0, dy: 375)))
+        disappears(done)
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["model"].label.contains("GPT-4o"))
+    }
+
+    func testFastModeAndEffortLabels() throws {
+        launch()
+        focus()
+        let top = try keyboardTop()
+        let model = app.buttons["model"]
+        let title = app.buttons["models"]
+        let bolt = app.buttons["fast"]
+        let track = app.descendants(matching: .any)["effortTrack"]
+        model.tap()
+        XCTAssertTrue(bolt.waitForExistence(timeout: 3))
+        XCTAssertTrue(title.label.contains("中"))
+        XCTAssertLessThanOrEqual(bolt.frame.maxX, title.frame.minX + 1)
+        shot("fiveLevels")
+        for (i, name) in ["轻度", "中", "高", "极高", "最高"].enumerated() {
+            track.coordinate(withNormalizedOffset: CGVector(dx: 0.10 + 0.20 * CGFloat(i), dy: 0.5)).tap()
+            XCTAssertTrue(title.label.contains(name))
+            XCTAssertEqual(track.value as? String, name)
+        }
+        bolt.tap()
+        XCTAssertTrue(bolt.isSelected)
+        XCTAssertTrue(title.label.contains("快速"))
+        XCTAssertEqual(try keyboardTop(), top, accuracy: 1)
+        shot("fastOn")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.32)).tap()
+        disappears(title)
+        XCTAssertTrue(model.label.contains("快速"))
+        shot("fastComposer")
+        model.tap()
+        bolt.tap()
+        XCTAssertTrue(title.label.contains("最高"))
+        XCTAssertFalse(bolt.isSelected)
+        bolt.tap()
+        track.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)).tap()
+        XCTAssertFalse(bolt.isSelected)
+        XCTAssertTrue(title.label.contains("中"))
+        XCTAssertEqual(try keyboardTop(), top, accuracy: 1)
+    }
+
+    func testModelSwitching() {
+        launch("夜空笔记")
+        focus()
+        editor.typeText("draft")
+        app.buttons["model"].tap()
+        XCTAssertTrue(keyboard.exists)
+        app.buttons["models"].tap()
+        XCTAssertTrue(app.buttons["GPT-5.1"].waitForExistence(timeout: 4))
+        disappears(keyboard)
+        app.buttons["GPT-5.1"].tap()
+        shot("checked")
+        app.buttons["modelDone"].tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 4))
+        XCTAssertEqual(editor.value as? String, "draft")
+        XCTAssertTrue(app.buttons["model"].label.contains("GPT-5.1"))
+        app.buttons["model"].tap()
+        let selector = app.buttons["models"]
+        XCTAssertTrue(selector.label.contains("中"))
+        shot("fiveOne")
+        let track = app.descendants(matching: .any)["effortTrack"]
+        track.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).tap()
+        XCTAssertTrue(selector.label.contains("轻度"))
+        app.buttons["fast"].tap()
+        XCTAssertTrue(selector.label.contains("快速"))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.35)).tap()
+        disappears(selector)
+        XCTAssertTrue(keyboard.exists)
+        XCTAssertEqual(editor.value as? String, "draft")
+        XCTAssertTrue(app.buttons["model"].label.contains("快速"))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.35)).tap()
+        disappears(keyboard)
+        app.buttons["model"].tap()
+        selector.tap()
+        app.buttons["modelDone"].tap()
+        disappears(app.buttons["modelDone"])
+        XCTAssertFalse(keyboard.exists)
+        XCTAssertEqual(editor.value as? String, "draft")
+    }
+
     func testChatAccent() {
         launch("引用示例")
         shot("defaultChat")
@@ -1240,6 +1441,9 @@ final class ChatUITests: XCTestCase {
         editor.typeText("test")
         XCTAssertTrue(app.buttons["send"].isHittable)
         shot("selectedSend")
+        app.buttons["model"].tap()
+        XCTAssertTrue(app.buttons["models"].waitForExistence(timeout: 3))
+        shot("purpleEffort")
     }
 
     func testBlackChatAccentDark() {
@@ -1253,6 +1457,9 @@ final class ChatUITests: XCTestCase {
         focus()
         editor.typeText("test")
         shot("darkSend")
+        app.buttons["model"].tap()
+        XCTAssertTrue(app.buttons["models"].waitForExistence(timeout: 3))
+        shot("darkEffort")
     }
 
     func testAccentSurvivesAppearanceChange() {
@@ -1279,6 +1486,32 @@ final class ChatUITests: XCTestCase {
         focus()
         editor.typeText("test")
         shot("restored")
+    }
+
+    func testInlineCardReordering() {
+        launch()
+        app.buttons["tab2"].tap()
+        let source = app.buttons["tool-财务"]
+        let target = app.buttons["tool-项目"]
+        let frame = target.frame
+        let from = source.frame
+        source.press(forDuration: 1.0)
+        app.buttons["重新排序"].tap()
+        let done = app.buttons["完成"]
+        XCTAssertTrue(done.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["toolsSettings"].exists)
+        shot("reorder")
+        let grid = app.scrollViews["toolsGrid"]
+        let origin = grid.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+        let start = origin.withOffset(CGVector(dx: from.midX - grid.frame.minX, dy: from.midY - grid.frame.minY))
+        let end = origin.withOffset(CGVector(dx: frame.midX - grid.frame.minX, dy: frame.midY - grid.frame.minY))
+        start.press(forDuration: 0.55, thenDragTo: end)
+        shot("moved")
+        done.tap()
+        XCTAssertTrue(app.buttons["toolsSettings"].waitForExistence(timeout: 3))
+        XCTAssertEqual(source.frame.midY, frame.midY, accuracy: 2)
+        XCTAssertEqual(source.frame.midX, frame.midX, accuracy: 2)
+        XCTAssertGreaterThan(target.frame.midY, source.frame.midY)
     }
 
     func testWorkspaceCustomization() {
@@ -1483,6 +1716,22 @@ final class ChatUITests: XCTestCase {
         XCTAssertTrue((editor.value as? String)?.hasSuffix("hello") == true)
     }
 
+    func testHistoricalUsageMenu() {
+        launch("雨天散步")
+        let body = app.textViews["replyBody"].firstMatch
+        XCTAssertTrue(body.waitForExistence(timeout: 4))
+        body.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.25)).press(forDuration: 0.85)
+        let item = app.descendants(matching: .any)["用量明细"].firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.descendants(matching: .any)["询问 ChatNest"].firstMatch.exists)
+        item.tap()
+        XCTAssertTrue(app.staticTexts["这条回复没有用量记录"].waitForExistence(timeout: 4))
+        app.buttons["closeReplyUsage"].tap()
+        app.buttons["更多操作"].firstMatch.tap()
+        app.buttons["用量明细"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["这条回复没有用量记录"].waitForExistence(timeout: 4))
+    }
+
     func testLongPressQuote() throws {
         launch("雨天散步", slow: true)
         ask(app.textViews["replyBody"].firstMatch)
@@ -1550,7 +1799,38 @@ final class ChatUITests: XCTestCase {
         app.navigationBars.buttons.firstMatch.tap()
         app.buttons.matching(identifier: "更多操作").element(boundBy: 1).tap()
         XCTAssertTrue(app.buttons["重试"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["已使用 GPT-6.3 Astra"].exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "今天 [0-9]{2}:[0-9]{2}")).count >= 2)
+        XCTAssertTrue(app.buttons["在新聊天中创建分支对话"].exists)
+        XCTAssertTrue(app.buttons["搜索网页"].exists)
         shot("replyTime")
+    }
+
+    func testReplyDetailsNearComposer() {
+        launch("长回复菜单")
+        let menu = app.buttons.matching(identifier: "更多操作").element(boundBy: 1)
+        XCTAssertTrue(menu.waitForExistence(timeout: 4))
+        menu.tap()
+        let branch = app.buttons["在新聊天中创建分支对话"]
+        XCTAssertTrue(branch.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["昨天 23:59"].exists)
+        XCTAssertEqual(app.staticTexts["timeDivider"].label, "昨天 23:58")
+        let model = app.staticTexts["已使用 GPT-6.3 Astra"]
+        XCTAssertLessThan(branch.frame.midY, model.frame.midY)
+        XCTAssertLessThan(model.frame.midY, app.buttons["重试"].frame.midY)
+        XCTAssertLessThan(app.buttons["重试"].frame.midY, app.buttons["搜索网页"].frame.midY)
+        shot("menuAbove")
+    }
+
+    func testEarlierReplyDetailsDuringGeneration() {
+        launch("时间菜单", slow: true)
+        focus()
+        editor.typeText("Again")
+        app.buttons["send"].tap()
+        XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 2))
+        app.buttons.matching(identifier: "更多操作").element(boundBy: 1).tap()
+        XCTAssertTrue(app.staticTexts["已使用 GPT-6.3 Astra"].waitForExistence(timeout: 2))
+        shot("earlierReply")
     }
 
     func testBranchAndBackgroundRetry() {
@@ -1559,6 +1839,8 @@ final class ChatUITests: XCTestCase {
         more.tap()
         let branch = app.buttons["在新聊天中创建分支对话"]
         XCTAssertTrue(branch.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["时间未记录"].exists)
+        XCTAssertTrue(app.staticTexts["模型未记录"].exists)
         shot("branchMenu")
         branch.tap()
         let parent = app.buttons["branchSource"]

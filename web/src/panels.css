@@ -452,7 +452,7 @@
 }
 .effort button.blue,
 .effort b {
-  color: var(--accent);
+  color: var(--send-fill);
 }
 .effort button:nth-child(2) {
   width: auto;
@@ -474,22 +474,22 @@
   height: 44px;
   border-radius: 30px;
   background:
-    radial-gradient(circle at center, #aaa7 0 5px, transparent 6px) center / calc((100% - 44px) / 5) 100%
+    radial-gradient(circle at center, #aaa7 0 5px, transparent 6px) center / calc((100% - 44px) / var(--steps, 5)) 100%
       repeat-x,
-    linear-gradient(90deg, var(--accent) calc(22px + (100% - 44px) * var(--progress, 0.4)), transparent 0);
+    linear-gradient(90deg, var(--send-fill) calc(22px + (100% - 44px) * var(--progress, 0.4)), transparent 0);
 }
 #range::-webkit-slider-thumb {
   appearance: none;
   width: 40px;
   height: 40px;
-  background: white;
+  background: var(--button-ink);
   box-shadow: 0 1px 5px #0002;
   border-radius: 50%;
 }
 #range::-moz-range-thumb {
   width: 40px;
   height: 40px;
-  background: white;
+  background: var(--button-ink);
   border: 0;
   border-radius: 50%;
 }

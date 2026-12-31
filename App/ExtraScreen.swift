@@ -40,31 +40,35 @@ struct ExtraScreen: View {
                     )
                     .frame(height: model.insets.top + 94)
                     Spacer()
-                    Rectangle().fill(.regularMaterial)
-                        .overlay(Color(uiColor: Nest.canvas).opacity(kernel ? 0.62 : 0.88))
-                        .frame(height: model.barBottom + 72)
-                        .mask(
-                            VStack(spacing: 0) {
-                                LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(
-                                    height: 50)
-                                Color.black
-                            })
+                    if !model.sortingTools {
+                        Rectangle().fill(.regularMaterial)
+                            .overlay(Color(uiColor: Nest.canvas).opacity(kernel ? 0.62 : 0.88))
+                            .frame(height: model.barBottom + 72)
+                            .mask(
+                                VStack(spacing: 0) {
+                                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(
+                                        height: 50)
+                                    Color.black
+                                })
+                    }
                 }.allowsHitTesting(false)
                 header
-                VStack {
-                    Spacer()
-                    VStack(spacing: 6) {
-                        if kernel, let pending = model.pending {
-                            AttachmentChip(item: pending) { model.pending = nil }
+                if !model.sortingTools {
+                    VStack {
+                        Spacer()
+                        VStack(spacing: 6) {
+                            if kernel, let pending = model.pending {
+                                AttachmentChip(item: pending) { model.pending = nil }
+                            }
+                            input
                         }
-                        input
-                    }
-                    .onGeometryChange(for: CGFloat.self) {
-                        $0.size.height
-                    } action: {
-                        inputHeight = $0
-                    }
-                    .padding(.horizontal, 20).padding(.bottom, model.barBottom)
+                        .onGeometryChange(for: CGFloat.self) {
+                            $0.size.height
+                        } action: {
+                            inputHeight = $0
+                        }
+                        .padding(.horizontal, 20).padding(.bottom, model.barBottom)
+                    }.transition(.move(edge: .bottom).combined(with: .opacity))
                 }
                 if kernel && attachments {
                     attachmentChoices.transition(.scale(scale: 0.75, anchor: .bottomLeading).combined(with: .opacity))
@@ -72,6 +76,7 @@ struct ExtraScreen: View {
             }
         }
         .modifier(KernelPicker(model: model, photos: $photos, files: $files))
+        .onChange(of: model.sortingTools) { focused = false }
         .onChange(of: model.tab) {
             focused = false; attachments = false
         }
@@ -82,14 +87,26 @@ struct ExtraScreen: View {
         VStack(spacing: 0) {
             ZStack(alignment: .top) {
                 HStack {
-                    RoundControl(icon: ChatIcon.menu, title: "历史会话") { model.drawer?() }.accessibilityIdentifier(
-                        "extraDrawer")
-                    Spacer()
-                    RoundControl(
-                        icon: kernel ? UIImage(resource: .sdkPhone) : ChatIcon.settings, title: kernel ? "通话" : "设置"
-                    ) {
-                        if kernel { model.notice?("通话") } else { model.settings?() }
-                    }.accessibilityIdentifier(kernel ? "kernelCall" : "toolsSettings")
+                    if model.sortingTools {
+                        Spacer()
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.24)) { model.sortingTools = false }
+                        } label: {
+                            Text("完成").font(.system(size: 17, weight: .medium))
+                                .foregroundStyle(Color(uiColor: model.chatAccent.buttonInk))
+                                .frame(width: 66, height: 44)
+                                .background(Color(uiColor: model.chatAccent.send), in: Capsule())
+                        }.transition(.blurReplace)
+                    } else {
+                        RoundControl(icon: ChatIcon.menu, title: "历史会话") { model.drawer?() }.accessibilityIdentifier(
+                            "extraDrawer")
+                        Spacer()
+                        RoundControl(
+                            icon: kernel ? UIImage(resource: .sdkPhone) : ChatIcon.settings, title: kernel ? "通话" : "设置"
+                        ) {
+                            if kernel { model.notice?("通话") } else { model.settings?() }
+                        }.accessibilityIdentifier(kernel ? "kernelCall" : "toolsSettings")
+                    }
                 }.padding(.horizontal, 16)
                 if kernel {
                     Button {

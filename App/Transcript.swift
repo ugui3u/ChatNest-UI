@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct MarkdownBody: View {
+    @Environment(\.showReplyUsage) private var showUsage
     var systemSelection = true
     let blocks: [Block]
     let streaming: Bool
@@ -14,9 +15,8 @@ struct MarkdownBody: View {
     }
 
     @ViewBuilder private func inline(_ s: String, ink: UIColor = Nest.ink, size: CGFloat = Nest.body) -> some View {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         let (preview, cited) = prepared(s)
-        let rich = (try? AttributedString(markdown: preview, options: options)) ?? AttributedString(preview)
+        let rich = Block.inlineText(preview)
         if cited {
             CitedText(value: rich, ask: streaming ? nil : ask)
         } else if let ask, !streaming {
@@ -42,6 +42,52 @@ struct MarkdownBody: View {
         return (preview, cited)
     }
 
+    @ViewBuilder private func tableCell(_ text: String, column: TableColumn, header: Bool) -> some View {
+        let (display, cited) = prepared(text)
+        let rich = Block.inlineText(display)
+        let alignment: NSTextAlignment = column == .right ? .right : column == .center ? .center : .left
+        if streaming && !cited {
+            StreamText(value: rich, streaming: true)
+                .font(.system(size: Nest.body - 1, weight: header ? .semibold : .regular))
+                .multilineTextAlignment(column == .right ? .trailing : column == .center ? .center : .leading)
+                .frame(maxWidth: .infinity, alignment: column == .right ? .trailing : column == .center ? .center : .leading)
+        } else {
+            CitationLayout(value: rich, loaded: [:], ask: streaming ? nil : ask, chips: cited,
+                           fontSize: Nest.body - 1, heading: header, alignment: alignment)
+        }
+    }
+
+    private func tableView(_ table: MarkdownTable) -> some View {
+        let natural = table.columns.indices.map { col -> CGFloat in
+            let width = table.rows.map { row in
+                row[col].prefix(36).reduce(CGFloat(0)) { $0 + ($1.isASCII ? 8.6 : 16) }
+            }.max() ?? 0
+            return max(74, min(232, width + 22))
+        }
+        let total = natural.reduce(0,+)
+        return ScrollView(.horizontal) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(table.rows.indices, id: \.self) { i in
+                    HStack(alignment: .top, spacing: 0) {
+                        ForEach(table.columns.indices, id: \.self) { j in
+                            tableCell(table.rows[i][j], column: table.columns[j], header: i == 0)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 9)
+                                .containerRelativeFrame(.horizontal) { available, _ in
+                                    natural[j] + max(0, available - total) / CGFloat(natural.count)
+                                }
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .overlay(alignment: .bottom) { Divider().opacity(i == 0 ? 1 : 0.55) }
+                }
+            }
+            .padding(.bottom, 4)
+        }
+        .accessibilityIdentifier("markdownTable")
+    }
+
+
     @ViewBuilder private func render(_ block: Block) -> some View {
         switch block {
         case .paragraph(let s): inline(s)
@@ -54,9 +100,20 @@ struct MarkdownBody: View {
                 .overlay(alignment: .leading) { Capsule().fill(Color.secondary.opacity(0.32)).frame(width: 4) }
         case .bullet(let marker, let s):
             HStack(alignment: .firstTextBaseline, spacing: 0) {
-                Text(marker).fontWeight(.medium).frame(width: 30)
+                Text(marker.trimmingCharacters(in: .whitespaces)).fontWeight(.medium).frame(minWidth: 30)
+                    .padding(.leading, CGFloat(marker.prefix(while: { $0 == " " }).count) * 8)
                 inline(s)
             }
+        case .table(let table): tableView(table)
+        case .imported(let label, let summary, let raw):
+            VStack(alignment: .leading, spacing: 8) {
+                if !summary.isEmpty { inline(summary) }
+                DisclosureGroup("查看\(label)原文") {
+                    Text(verbatim: raw).font(.system(size: 13, design: .monospaced)).textSelection(.enabled)
+                }.font(.footnote)
+            }
+            .padding(14)
+            .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 16))
         case .rule: Divider()
         case .code(let language, let code):
             VStack(alignment: .leading, spacing: 12) {
@@ -78,6 +135,12 @@ struct MarkdownBody: View {
             }
             .padding(14)
             .background(Color.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: 16))
+            .contextMenu {
+                if let showUsage, !streaming {
+                    messageOption("复制代码", ChatIcon.copy) { UIPasteboard.general.string = code }
+                    messageOption("用量明细", UIImage(resource: .sdkBarChart), perform: showUsage)
+                }
+            }
         }
     }
 
@@ -142,11 +205,12 @@ private struct Bubble: View {
     }
 }
 
-enum ReplyAction { case quote(String), selectText(String), speak(String), share(String), retry(UUID?, Bool), branch(UUID), parent(UUID) }
+enum ReplyAction { case usage(Message), quote(String), selectText(String), speak(String), share(String), retry(UUID?, Bool), branch(UUID), parent(UUID) }
 
 private struct ReplyTools: View {
     let message: Message
     let inherited: Bool
+    let generating: Bool
     var text: String { message.text }
     let action: (ReplyAction) -> Void
     @State private var copied = false
@@ -189,16 +253,20 @@ private struct ReplyTools: View {
             }.accessibilityLabel("分享")
             }
             Menu {
-                Section(ChatPresentation.messageTime(message.sentAt)) {
-                    Button("在新聊天中创建分支对话", systemImage: "shuffle") { action(.branch(message.id)) }
+                Section(message.sentAt == nil ? "时间未记录" : ChatPresentation.messageTime(message.sentAt)) {
+                    messageOption("用量明细", UIImage(resource: .sdkBarChart)) { action(.usage(message)) }
+                    messageOption("在新聊天中创建分支对话", ChatIcon.replyBranch) { action(.branch(message.id)) }
+                        .disabled(generating)
                 }
-                Section(message.modelID.map { "已使用 " + ChatPresentation.modelTitle($0) } ?? "") {
-                    messageOption("重试", UIImage(resource: .sdkArrowRotateCw)) { action(.retry(message.id, false)) }
-                    Button("搜索网页", systemImage: "globe") { action(.retry(message.id, true)) }
+                Section(ChatPresentation.replyModelLabel(message.modelID)) {
+                    messageOption("重试", ChatIcon.replyRetry) { action(.retry(message.id, false)) }
+                        .disabled(generating)
+                    messageOption("搜索网页", ChatIcon.replyWeb) { action(.retry(message.id, true)) }
+                        .disabled(generating)
                 }
             } label: {
                 icon(ChatIcon.ellipsis, size: 18)
-            }.accessibilityLabel("更多操作")
+            }.menuOrder(.fixed).accessibilityLabel("更多操作")
         }
         .buttonStyle(.plain).foregroundStyle(Color(uiColor: Nest.muted))
         .padding(.leading, -6).offset(y: -3.75)
@@ -251,15 +319,20 @@ struct Transcript: View {
                         }
                         if let photo = m.attachment?.photo {
                             GeneratedImageCard(photo: photo).padding(.top, 6)
+                                .contextMenu {
+                                    messageOption("用量明细", UIImage(resource: .sdkBarChart)) { action(.usage(m)) }
+                                }
                         }
                         MarkdownBody(m.text, streaming: last && phase == .writing, systemSelection: false) {
                             action(.quote($0))
                         }
+                        .environment(\.showReplyUsage, { action(.usage(m)) })
+                        .accessibilityAction(named: "用量明细") { action(.usage(m)) }
                         .padding(.top, m.activity?.imagePreview == true ? -6 : 10)
                         .accessibilityAction(named: "选择文本") { action(.selectText(ReplyExcerpt.plain(m.text))) }
                         if !last || phase == .idle {
-                            ReplyTools(message: m, inherited: position <= (branch?.count ?? 0), action: action)
-                                .disabled(phase == .waiting || phase == .writing)
+                            ReplyTools(message: m, inherited: position <= (branch?.count ?? 0),
+                                       generating: phase == .waiting || phase == .writing, action: action)
                         }
                     }
                 }
@@ -310,21 +383,43 @@ struct Transcript: View {
 
 struct Greeting: View {
     @ObservedObject var preferences: PreferenceStore
+    var variation = 0
+
+    static func copy(hour: Int, variation: Int, nickname: String) -> (String, String) {
+        let choices: [(String, String)]
+        switch hour {
+        case 5..<9:
+            choices = [("早安", "今天想从哪儿开始？"), ("早呀", "醒来想到的第一件事是什么？"), ("早上好", "要一起理理今天的计划吗？")]
+        case 9..<12:
+            choices = [("上午好", "你想先做哪件事？"), ("早上好", "今天有什么新想法？"), ("上午好呀", "先聊聊手头的事？")]
+        case 12..<14:
+            choices = [("中午好", "上午过得怎么样？"), ("午安", "要来聊点轻松的吗？"), ("中午好呀", "下午有什么打算？")]
+        case 14..<18:
+            choices = [("下午好", "今天想聊点什么？"), ("下午好呀", "有什么想一起琢磨的？"), ("下午好", "这会儿想做点什么？")]
+        case 18..<22:
+            choices = [("晚上好", "今天过得怎么样？"), ("晚上好呀", "有什么想跟我分享的？"), ("晚上好", "今晚想聊点什么？")]
+        default:
+            choices = [("夜深了", "还想聊会儿吗？"), ("晚上好", "慢慢说，我在听。"), ("还没睡呀", "这会儿在想什么？")]
+        }
+        let line = choices[(hour + variation) % choices.count]
+        let name = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (line.0 + (name.isEmpty ? "" : "，" + name), line.1)
+    }
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { tick in
-            let hour = Calendar.current.component(.hour, from: tick.date)
-            let period = hour < 5 ? "晚上好" : hour < 12 ? "早上好" : hour < 18 ? "下午好" : "晚上好"
-            let name = preferences.value.nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        TimelineView(.everyMinute) { tick in
+            let lines = Self.copy(hour: Calendar.current.component(.hour, from: tick.date),
+                                  variation: variation, nickname: preferences.value.nickname)
             VStack(spacing: 6) {
-                Text(verbatim: period + (name.isEmpty ? "" : "，" + name) + " ✌️")
+                Text(verbatim: lines.0)
                     .foregroundStyle(Color(uiColor: Nest.pair(0x111111, 0xffffff)))
-                    .lineLimit(1).minimumScaleFactor(0.7)
                     .accessibilityIdentifier("greeting")
-                Text("你想先做哪件事？")
+                Text(verbatim: lines.1)
                     .foregroundStyle(Color(uiColor: Nest.pair(0x676767, 0xafafaf)))
+                    .accessibilityIdentifier("greetingPrompt")
             }
             .font(.system(size: 19, weight: .regular))
+            .lineLimit(1).minimumScaleFactor(0.7)
             .tracking(0.3)
             .multilineTextAlignment(.center)
             .padding(.horizontal, 24)

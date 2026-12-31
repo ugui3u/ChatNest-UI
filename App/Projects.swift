@@ -175,6 +175,7 @@ struct ProjectHub: View {
     let initial: ToolCard
     let initialProject: String?
     let sessionFile: URL?
+    var changedProject: ((String?) -> Void)? = nil
     @State private var imports: [Message] = []
     @State private var deleting: Message?
     @State private var viewing: Message?
@@ -533,6 +534,7 @@ struct ProjectHub: View {
             }
         }
         .onChange(of: active) {
+            changedProject?(active)
             focused = false; dictation?.cancel()
         }
         .photosPicker(isPresented: $pickPhoto, selection: $photo, matching: .images)

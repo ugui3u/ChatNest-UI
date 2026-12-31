@@ -1,10 +1,47 @@
 import Foundation
 import CryptoKit
+#if CHATNEST_PRIVATE
+import UIKit
+#endif
+
+// Early imports preserved the message UUIDs but omitted timestamps and model IDs.
+// Enrich only the displayed page. Session archives and model requests stay intact.
+struct ImportedMessageDetails {
+    private struct Entry: Decodable {
+        let sentAt: Date
+        let modelID: String?
+    }
+    private let entries: [String: Entry]
+
+    init(data: Data? = nil) {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+        entries = data.flatMap { try? decoder.decode([String: Entry].self, from: $0) } ?? [:]
+    }
+
+    static func local() -> Self {
+        #if CHATNEST_PRIVATE
+        let file = URL.applicationSupportDirectory.appending(path: "ImportedMessageDetails.json")
+        return Self(data: try? Data(contentsOf: file))
+        #else
+        return Self()
+        #endif
+    }
+
+    func display(_ message: Message) -> Message {
+        guard !entries.isEmpty, let entry = entries[message.id.uuidString] else { return message }
+        var result = message
+        if result.sentAt == nil { result.sentAt = entry.sentAt }
+        if result.author == .assistant && result.modelID == nil { result.modelID = entry.modelID }
+        return result
+    }
+}
 
 struct SessionArchive: Codable, Equatable {
     var chats: [ThreadRecord]
     var kernel: [Message]
     var model: String
+    var followsDefaultModel: Bool?
 }
 
 enum SessionBackup {
@@ -115,9 +152,12 @@ extension ChatController {
         }
     }
     func saveSession() {
-        guard let file = workspace.sessionURL, store.phase != .writing else { return }
+        guard let file = workspace.sessionURL else { return }
+        workspace.rememberThread(store.current)
+        guard store.phase != .writing else { return }
         let archive = SessionArchive(
-            chats: store.items.filter { !$0.messages.isEmpty }, kernel: workspace.messages, model: store.model)
+            chats: store.items.filter { !$0.messages.isEmpty }, kernel: workspace.messages, model: store.model,
+            followsDefaultModel: followsDefaultModel)
         guard workspace.savedArchive != archive else { return }
         do {
             try FileManager.default.createDirectory(
@@ -137,6 +177,22 @@ extension ChatController {
             workspace.kernelError = "本机保存失败，请检查设备空间后重新连接。"
         }
     }
+    // Refresh in place. Re-activating the service would reset the open chat and draft.
+    @discardableResult
+    func refreshModels(_ config: HarnessConnection) -> Bool {
+        guard let first = config.models.first, let current = workspace.connection,
+              current.endpoint == config.endpoint, current.token == config.token else { return false }
+        let useDefault = usesDefaultModel || !config.models.contains(where: { $0.id == store.model })
+        workspace.connection?.models = config.models
+        if useDefault && store.model != first.id {
+            followsDefaultModel = true
+            store.model = first.id
+            saveSession()
+        }
+        updateModel()
+        return true
+    }
+
     func configureHarness() {
         workspace.backupFolder = { [weak self] url in
             guard let self, let file = self.workspace.sessionURL, let defaults = self.workspace.defaults
@@ -180,25 +236,6 @@ extension ChatController {
         #if CHATNEST_PRIVATE
         if workspace.defaults != nil, let server = DeviceService.restore() {
             activateHarness(server)
-            Task {
-                let result: String
-                do {
-                    let config = try await server.checked()
-                    if workspace.connection?.endpoint == server.endpoint,
-                        workspace.connection?.token == server.token {
-                        workspace.connection?.models = config.models
-                        if config.models.first?.cloudPreferences == true {
-                            workspace.preferences.connect(config)
-                        }
-                    }
-                    result = config.models.contains(where: { $0.gatewayMemory == true }) ? "connected" : "unexpected"
-                    if result == "connected", config.models.first?.cloudPreferences != true {
-                        DeviceService.record("connected-legacy")
-                        return
-                    }
-                } catch { result = "unreachable" }
-                DeviceService.record(result)
-            }
             return
         }
         #endif
@@ -214,6 +251,37 @@ extension ChatController {
         }
     }
 
+    #if CHATNEST_PRIVATE
+    private func watchPairedModels(_ server: HarnessConnection) {
+        pairedModelRefresh = Task { [weak self] in
+            let foreground = NotificationCenter.default.notifications(named: UIApplication.willEnterForegroundNotification)
+            let events = foreground.makeAsyncIterator()
+            repeat {
+                // The network can still be coming up after unlocking the phone.
+                for attempt in 0...1 {
+                    do {
+                        if attempt > 0 { try await Task.sleep(for: .seconds(2)) }
+                        let config = try await server.checked()
+                        guard !Task.isCancelled, let self else { return }
+                        if config.models != self.workspace.connection?.models {
+                            guard self.refreshModels(config) else { return }
+                        }
+                        DeviceService.refreshModels(config)
+                        let cloud = config.models.first?.cloudPreferences == true
+                        if cloud { self.workspace.preferences.connect(config) }
+                        let paired = config.models.contains { $0.gatewayMemory == true }
+                        DeviceService.record(paired ? (cloud ? "connected" : "connected-legacy") : "unexpected")
+                        break
+                    } catch {
+                        guard !Task.isCancelled else { return }
+                        if attempt == 1 { DeviceService.record("unreachable") }
+                    }
+                }
+            } while await events.next() != nil && !Task.isCancelled && self != nil
+        }
+    }
+    #endif
+
     private func activateHarness(_ server: HarnessConnection?) {
         workspace.stopKernel()
         store.stop()
@@ -225,7 +293,10 @@ extension ChatController {
         workspace.folderBackupEnabled = false
         workspace.connection = server
         #if CHATNEST_PRIVATE
-        if workspace.defaults != nil { DeviceService.setActive(server) }
+        pairedModelRefresh?.cancel()
+        if workspace.defaults != nil, DeviceService.setActive(server), let server {
+            watchPairedModels(server)
+        }
         #endif
         workspace.defaults?.removeObject(forKey: "nest.localModels")
         workspace.dictation?.cancel()
@@ -278,10 +349,16 @@ extension ChatController {
                     thread: messages.first?.id ?? UUID(), kernel: self.workspace.name
                 )
             }
-            let selected = server.models.first { $0.id == saved?.model } ?? first
-            store.replace(with: saved?.chats ?? [], model: selected.id)
+            let selected = server.models.first { $0.id == saved?.model }
+            followsDefaultModel = selected == nil ? nil : saved?.followsDefaultModel
+            let initial = followsDefaultModel == true ? first : (selected ?? first)
+            let chats = saved?.chats ?? []
+            let restored = workspace.previousThread(in: chats)
+            if workspace.general.start != .last { workspace.rememberHub(nil) }
+            store.replace(with: chats, model: initial.id, restoring: restored)
         } else {
             store.generateTitle = nil
+            followsDefaultModel = nil
             store.liveReply = nil
             workspace.kernelReply = nil
             workspace.messages = Samples.kernel

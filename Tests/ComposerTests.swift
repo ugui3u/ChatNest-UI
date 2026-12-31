@@ -32,6 +32,59 @@
             #expect(Workspace(defaults: defaults).initialTab == .tools)
         }
 
+        @Test func effortFollowsTheChatAccent() throws {
+            let chat = ChatController(store: ChatStore())
+            chat.workspace = Workspace(defaults: nil)
+            chat.loadViewIfNeeded()
+            let panel = chat.effort
+            let track = try #require(panel.subviews.first { $0.accessibilityIdentifier == "effortTrack" } as? UIVisualEffectView)
+            let fill = try #require(track.contentView.subviews.first)
+            let fast = try #require(panel.subviews.first { $0.accessibilityIdentifier == "fast" } as? UIButton)
+            for accent in ChatAccent.choices {
+                chat.workspace.chatAccent = accent
+                #expect(fill.backgroundColor == accent.send)
+                #expect(fast.tintColor == accent.send)
+            }
+            track.accessibilityDecrement()
+            #expect(panel.level == 1 && chat.store.effort == 1)
+            #expect(track.accessibilityValue == panel.levelTitle)
+            track.accessibilityIncrement()
+            #expect(panel.level == 2 && chat.store.effort == 2)
+        }
+
+        @Test func fastModeSendsZeroAndRestoresThePreviousEffort() throws {
+            let chat = ChatController(store: ChatStore())
+            chat.workspace = Workspace(defaults: nil)
+            chat.loadViewIfNeeded()
+            let panel = chat.effort
+            let fast = try #require(panel.subviews.first { $0.accessibilityIdentifier == "fast" } as? UIButton)
+            let track = try #require(panel.subviews.first { $0.accessibilityIdentifier == "effortTrack" })
+            var requests: [Int] = []
+            chat.store.liveReply = { request in
+                requests.append(request.effort)
+                return ReplyStream { $0.finish() }
+            }
+            func send() {
+                chat.store.send("测试")
+                chat.store.stop()
+            }
+            track.accessibilityDecrement()
+            for title in ["轻度", "中", "高", "极高", "最高"] {
+                #expect(panel.levelTitle == title)
+                send()
+                track.accessibilityIncrement()
+            }
+            fast.sendActions(for: .touchUpInside)
+            #expect(panel.isFast && panel.levelTitle == "快速")
+            #expect(chat.composer.model.currentImage != nil)
+            send()
+            fast.sendActions(for: .touchUpInside)
+            #expect(!panel.isFast && panel.levelTitle == "最高")
+            #expect(chat.composer.model.currentImage == nil)
+            send()
+            #expect(requests == [1, 2, 3, 4, 5, 0, 5])
+        }
+
         @Test func chatAccentIsLocalAndIndependentOfAppearance() throws {
             let suite = "ChatNest.accent.\(UUID().uuidString)"
             let defaults = try #require(UserDefaults(suiteName: suite))
@@ -230,6 +283,40 @@
             #expect(bar.quote == nil && bar.editor.text == "续写")
             bar.reset("", quote: "只有引文")
             #expect(!bar.submit.isHidden && bar.draftText.isEmpty)
+        }
+
+        @Test func sendArrowKeepsItsColorDuringPinyinComposition() throws {
+            for style in [UIUserInterfaceStyle.light, .dark] {
+                for accent in ChatAccent.choices {
+                    let bar = makeComposer()
+                    bar.overrideUserInterfaceStyle = style
+                    bar.chatAccent = accent
+                    func buttonImage() throws -> Data {
+                        bar.layoutIfNeeded()
+                        let image = UIGraphicsImageRenderer(bounds: bar.submit.bounds).image { context in
+                            bar.submit.layer.render(in: context.cgContext)
+                        }
+                        return try #require(image.pngData())
+                    }
+
+                    bar.reset("花")
+                    let committed = try buttonImage()
+                    bar.reset("")
+                    bar.editor.setMarkedText("hua", selectedRange: NSRange(location: 3, length: 0))
+                    bar.textViewDidChange(bar.editor)
+                    try #require(bar.editor.markedTextRange != nil)
+                    #expect(!bar.submit.isHidden && !bar.submit.isEnabled)
+                    let composing = try buttonImage()
+                    #expect(composing == committed)
+                    bar.generating = true
+                    #expect(bar.submit.isEnabled && bar.submit.accessibilityIdentifier == "stop")
+                    bar.generating = false
+                    bar.editor.insertText("花")
+                    bar.textViewDidChange(bar.editor)
+                    #expect(bar.submit.isEnabled)
+                    #expect(bar.draftText == "花")
+                }
+            }
         }
 
         @Test func modelAndActionIconsInNarrowComposer() {

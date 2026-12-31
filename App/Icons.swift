@@ -40,6 +40,29 @@ enum ChatIcon {
         c.fillEllipse(in: CGRect(x: 16, y: 16, width: 4, height: 4))
     }
     static let menuShare = UIImage(resource: .sdkShare)
+    static let replyBranch = draw(22, weight: 1.85) { c in
+        c.start(2.8, 11); c.line(8, 11)
+        c.quad(9.4, 11, 10.4, 10); c.line(17.5, 3.9)
+        c.start(12.9, 3.9); c.line(17.5, 3.9); c.line(17.5, 8.4)
+        c.start(11.9, 13); c.line(17.5, 18.1)
+        c.start(12.9, 18.1); c.line(17.5, 18.1); c.line(17.5, 13.6)
+        c.strokePath()
+    }
+    static let replyRetry = draw(22, weight: 1.85) { c in
+        for _ in 0..<2 {
+            c.start(2.9, 10.1)
+            c.curve(3.6, 2.8, 12.9, 0.1, 17.9, 6.5)
+            c.start(13.6, 6.5); c.line(18.1, 6.5); c.line(18.1, 2.9)
+            c.strokePath()
+            c.translateBy(x: 22, y: 22)
+            c.scaleBy(x: -1, y: -1)
+        }
+    }
+    static let replyWeb = draw(22, weight: 1.8) { c in
+        c.ring(11, 11, 8.25)
+        c.strokeEllipse(in: CGRect(x: 7.8, y: 2.75, width: 6.4, height: 16.5))
+        c.start(2.75, 11); c.line(19.25, 11); c.strokePath()
+    }
     static let info = UIImage(resource: .sdkInfo)
     static let camera = UIImage(resource: .sdkCamera)
     static let photo = UIImage(resource: .sdkImageSquare)

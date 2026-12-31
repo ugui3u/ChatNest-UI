@@ -138,9 +138,12 @@ final class Composer: UIView, UITextViewDelegate {
     }
     let attachment = symbol(ChatIcon.attachment, "附件", "attach")
     let mic = symbol(ChatIcon.mic, "麦克风", "mic")
-    let submit = symbol(ChatIcon.send, "发送", "send")
+    let submit = UIButton(type: .custom)
     var chatAccent = ChatAccent.black {
-        didSet { updateSubmitColors() }
+        didSet {
+            updateSubmitColors()
+            model.tintColor = chatAccent.send
+        }
     }
     private func updateSubmitColors() {
         submit.backgroundColor = chatAccent.send
@@ -150,7 +153,7 @@ final class Composer: UIView, UITextViewDelegate {
     let preview = UIButton(type: .system)
     private let closeQuote = UIImageView(image: UIImage(resource: .sdkXCrossed))
     private let hint = UILabel()
-    private let surface = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+    private let surface = NavigationInk.glass(radius: 23)
     private var resetting = false
     private var previousWidth: CGFloat = 0
     private var desired: CGFloat = Nest.compact
@@ -220,10 +223,8 @@ final class Composer: UIView, UITextViewDelegate {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        floating(23, strength: 0.14)
+        if #unavailable(iOS 26.0) { floating(23, strength: 0.12) }
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Composer, _) in self.refresh() }
-        surface.clipsToBounds = true
-        surface.layer.cornerCurve = .continuous
         surface.isUserInteractionEnabled = false
         editor.backgroundColor = .clear
         editor.font = .systemFont(ofSize: Nest.body)
@@ -249,8 +250,7 @@ final class Composer: UIView, UITextViewDelegate {
         hint.font = editor.font
         hint.isUserInteractionEnabled = false
         hint.isAccessibilityElement = false
-        model.tintColor = Nest.icon
-        model.setImage(ChatIcon.boltSmall, for: .normal)
+        model.tintColor = chatAccent.send
         model.contentHorizontalAlignment = .left
         model.titleLabel?.font = .systemFont(ofSize: 15, weight: .medium)
         model.titleLabel?.adjustsFontSizeToFitWidth = true
@@ -276,6 +276,8 @@ final class Composer: UIView, UITextViewDelegate {
         preview.addAction(UIAction { [weak self] _ in self?.file = nil }, for: .touchUpInside)
         updateSubmitColors()
         submit.layer.cornerRadius = 16
+        // Keep the arrow at full contrast while the keyboard is composing marked text.
+        submit.setImage(ChatIcon.send, for: .disabled)
         submit.addAction(
             UIAction { [weak self] _ in
                 guard let self else { return }
@@ -324,10 +326,17 @@ final class Composer: UIView, UITextViewDelegate {
         refresh(animated: true)
         onFocus?()
     }
+    // A model sheet temporarily takes focus. Keep the underlying draft bar in place.
+    private var openingModelSheet = false
+    func suspendEditingForModelSheet() {
+        openingModelSheet = true
+        defer { openingModelSheet = false }
+        editor.resignFirstResponder()
+    }
     func textViewDidEndEditing(_ textView: UITextView) {
         guard !resetting else { return }
         if textView.markedTextRange == nil { onEdit?(draftText) }
-        expanded = hasContent || !textView.text.isEmpty
+        expanded = openingModelSheet || hasContent || !textView.text.isEmpty
         let animate = !UIAccessibility.isReduceMotionEnabled && window != nil
         if animate && !expanded && recordingBar == nil {
             if let copy = model.snapshotView(afterScreenUpdates: false) {
@@ -421,11 +430,6 @@ final class Composer: UIView, UITextViewDelegate {
         submit.accessibilityIdentifier = generating ? "stop" : "send"
         submit.accessibilityLabel = generating ? "停止生成" : "发送"
         submit.setImage(generating ? ChatIcon.stop : ChatIcon.send, for: .normal)
-        let fill = expanded ? (editor.text.isEmpty ? Nest.expanded : Nest.typing) : Nest.bar
-        let dark = traitCollection.userInterfaceStyle == .dark
-        surface.contentView.backgroundColor = fill.withAlphaComponent(dark ? 0.98 : 0.87)
-        surface.layer.borderWidth = dark ? 0.8 : 0
-        surface.layer.borderColor = UIColor.white.withAlphaComponent(0.13).cgColor
         let width = max(1, bounds.width - 32)
         let rows = visualLineCount(width: width)
         let limit: CGFloat = (window?.bounds.height ?? 874) < 720 ? 4 : 6
@@ -443,7 +447,7 @@ final class Composer: UIView, UITextViewDelegate {
         let w = bounds.width, h = bounds.height
         if previousWidth != w { previousWidth = w; refresh() }
         surface.frame = bounds
-        surface.layer.cornerRadius = showingText ? 20 : 23
+        NavigationInk.setRadius(showingText ? 20 : 23, on: surface)
         recordingBar?.frame = CGRect(x: 0, y: h - 46, width: w, height: 46)
         let cy = h - 23
         let inset: CGFloat = expanded ? 16 : 46
